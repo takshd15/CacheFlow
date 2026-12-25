@@ -9,7 +9,7 @@ Instructions for AI coding agents working in this repository. Read this file, `d
 | Name | CacheFlow |
 | What it is | A cache-aware load balancer (router) for LLM inference servers |
 | Version | 0.1.0 |
-| Language | Python 3.11+ |
+| Language | Python 3.12+ |
 | Current week | 1 (see roadmap in `docs/architecture.md`) |
 | Workers in simulation | 4 mock workers |
 | Real engine | vLLM (one engine only until Week 5 is done) |
