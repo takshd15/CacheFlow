@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sys
 
 # Rule 5: never print secrets.
@@ -60,44 +61,106 @@ WRITES = re.compile(
     r"\b(rm|rmdir|mv|cp|tee|truncate|shred|unlink|dd|install|rsync|ln|chmod|touch)\b"
     r"|\s-delete\b|\bsed\b[^;&|]*\s-i"
 )
-# A `results` path as a word: results, results/, results/*, results/measured/x.csv.
-# Not benchmarks/results.py or results.py.
-RESULTS_PATH = re.compile(
-    r"(?<![\w/.-])results(?=$|[/\s;&|'\")*])[^\s;&|'\"<>()]*", re.MULTILINE
-)
-REDIRECT_TARGET = re.compile(r">{1,2}\s*['\"]?([^\s;&|'\"]+)")
-# Commands that only read, allowed even next to measured results.
-READ_ONLY = re.compile(
-    r"^\s*(cd|ls|cat|head|tail|wc|less|du|stat|file|"
-    r"git\s+(status|log|diff|show|add|commit))\b"
-)
+# A word that names the results directory or something in it, with any prefix:
+# results, ./results, /abs/results/x, $PWD/results, --out=results/x.
+# Not results.py or benchmarks/results.py (files, not the directory).
+RESULTS_WORD = re.compile(r"(^|[/=])results(/|$)")
+# The only paths that count as safe: strictly under results/simulated/.
+SIMULATED = re.compile(r"^(\./)?results/simulated(/[^/]+)*/?$")
+SEPARATORS = {";", "&&", "||", "|", "&", "|&", "(", ")"}
+REDIRECTS = {">", ">>", ">&", "&>", ">|", "&>>"}
+READ_ONLY_PROGRAMS = {
+    "cd",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "less",
+    "du",
+    "stat",
+    "file",
+}
+READ_ONLY_GIT = {"status", "log", "diff", "show", "add", "commit"}
 
 
-def _is_simulated(path: str) -> bool:
-    return path.startswith("results/simulated/") or path == "results/simulated"
+def _value(word: str) -> str:
+    """The path part of a word: `--out=results/x` -> `results/x`."""
+    return word.split("=", 1)[1] if word.startswith("-") and "=" in word else word
+
+
+def _names_results(word: str) -> bool:
+    return bool(RESULTS_WORD.search(word)) or "measured" in word
+
+
+def _is_simulated(word: str) -> bool:
+    path = _value(word)
+    return ".." not in path and "measured" not in path and bool(SIMULATED.match(path))
+
+
+def _split(command: str) -> list[list[str]] | None:
+    """Split into simple commands, shell-style. None if it cannot be parsed."""
+    segments: list[list[str]] = []
+    for line in command.splitlines():
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            words = list(lexer)
+        except ValueError:
+            return None
+        current: list[str] = []
+        for word in words:
+            if word in SEPARATORS:
+                if current:
+                    segments.append(current)
+                current = []
+            else:
+                current.append(word)
+        if current:
+            segments.append(current)
+    return segments
+
+
+def _read_only(segment: list[str]) -> bool:
+    if not segment or any(w in REDIRECTS for w in segment):
+        return False
+    if any(w.startswith("--output") for w in segment):
+        return False
+    if segment[0] in READ_ONLY_PROGRAMS:
+        return True
+    return segment[0] == "git" and len(segment) > 1 and segment[1] in READ_ONLY_GIT
 
 
 def decide_results(command: str) -> tuple[str, str] | None:
-    """Rules for results/. Safe direction: unclear means measured."""
-    paths = RESULTS_PATH.findall(command)
-    mentions_measured = "measured" in command
-    if not paths and not mentions_measured:
+    """Rules for results/. Safe direction: anything unclear counts as measured."""
+    if "results" not in command and "measured" not in command:
         return None
-    # `results`, `results/*` or `../measured` may cover measured results.
-    risky = mentions_measured or any(not _is_simulated(p) for p in paths)
+    segments = _split(command)
+    if segments is None:
+        return "ask", "mentions results/ but cannot be parsed"
+    words = [w for segment in segments for w in segment]
+    named = [w for w in words if _names_results(w)]
+    if not named:
+        return None  # only something like results.py
+    risky = any(not _is_simulated(w) for w in named)
+    # Substitutions can produce any path; the text does not show which.
+    if any(s in command for s in ("$(", "`", "<(", ">(")):
+        risky = True
     if WRITES.search(command):
         if risky:
             return "deny", "can change or delete measured results"
         return "ask", "changes simulated results"
-    targets = REDIRECT_TARGET.findall(command)
-    if any(t.startswith("results") or "measured" in t for t in targets) and not all(
-        _is_simulated(t) for t in targets if t.startswith("results")
-    ):
-        return "ask", "writes into results/ outside simulated"
-    if risky:
-        segments = [s for s in re.split(r"&&|\|\||[;|\n]", command) if s.strip()]
-        if not all(READ_ONLY.match(s) for s in segments):
-            return "ask", "runs a command next to measured results"
+    for segment in segments:
+        for i, word in enumerate(segment):
+            target = segment[i + 1] if i + 1 < len(segment) else ""
+            if (
+                word in REDIRECTS
+                and _names_results(target)
+                and not _is_simulated(target)
+            ):
+                return "ask", "writes into results/ outside simulated"
+    if risky and not all(_read_only(s) for s in segments):
+        return "ask", "runs a command next to measured results"
     return None
 
 

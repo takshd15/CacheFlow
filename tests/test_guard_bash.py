@@ -58,6 +58,11 @@ _spec.loader.exec_module(guard_bash)
         "env 2>/dev/null",
         "env -0",
         "/usr/bin/env",
+        # Third review round: path prefixes.
+        "rm -rf ./results",
+        "rm -rf /home/me/CacheFlow/results",
+        "rm -rf $PWD/results",
+        "rm -rf ./results/simulated/../measured",
     ],
 )
 def test_denies(command: str) -> None:
@@ -96,6 +101,16 @@ def test_denies(command: str) -> None:
         "uv run python benchmarks/run.py > results/measured/run1.csv",
         # A program run next to measured results could write to them.
         "uv run python benchmarks/plot.py results/measured/run1.csv",
+        # Third review round: redirect targets with prefixes or `..`.
+        "uv run python x.py > ./results/measured/run1.csv",
+        "uv run python x.py > /home/me/CacheFlow/results/measured/run1.csv",
+        "uv run python x.py > results/simulated/../measured/run1.csv",
+        "uv run python x.py >> ../measured/run1.csv",
+        # Read-only programs with write options or a background job.
+        "git diff --output=results/measured/run1.csv",
+        "cat results/measured/run1.csv & sh -c 'x'",
+        # Quotes that do not close: cannot be parsed, so ask.
+        "cat 'results/measured/run1.csv",
         # Over-asks on purpose: a word match cannot tell a search from the CLI.
         "grep -rn modal docs/",
     ],
