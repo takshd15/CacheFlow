@@ -63,6 +63,11 @@ _spec.loader.exec_module(guard_bash)
         "rm -rf /home/me/CacheFlow/results",
         "rm -rf $PWD/results",
         "rm -rf ./results/simulated/../measured",
+        # Fourth review round: comments, quoted commands, globs.
+        "echo a#b; rm -rf results/measured",
+        "bash -c 'rm -rf results'",
+        "rm -rf results*",
+        'sh -c "cd results && rm -rf *"',
     ],
 )
 def test_denies(command: str) -> None:
@@ -111,6 +116,10 @@ def test_denies(command: str) -> None:
         "cat results/measured/run1.csv & sh -c 'x'",
         # Quotes that do not close: cannot be parsed, so ask.
         "cat 'results/measured/run1.csv",
+        # Fourth review round: glued punctuation.
+        "(cat x)> results/measured/a.csv",
+        "cat results/measured/a.csv;(python x.py)",
+        "ls results # ; python x.py",
         # Over-asks on purpose: a word match cannot tell a search from the CLI.
         "grep -rn modal docs/",
     ],
