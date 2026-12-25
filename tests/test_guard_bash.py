@@ -68,6 +68,8 @@ _spec.loader.exec_module(guard_bash)
         "bash -c 'rm -rf results'",
         "rm -rf results*",
         'sh -c "cd results && rm -rf *"',
+        # Fifth review round: quotes split `..` and `measured` in the raw text.
+        "rm -rf results/simulated/.''./meas''ured",
     ],
 )
 def test_denies(command: str) -> None:
@@ -120,6 +122,7 @@ def test_denies(command: str) -> None:
         "(cat x)> results/measured/a.csv",
         "cat results/measured/a.csv;(python x.py)",
         "ls results # ; python x.py",
+        "uv run python x.py > results/simulated/.''./meas''ured/a.csv",
         # Over-asks on purpose: a word match cannot tell a search from the CLI.
         "grep -rn modal docs/",
     ],

@@ -37,6 +37,7 @@ This is a learning and portfolio project. The human must be able to explain ever
 
 ```bash
 uv sync                          # install dependencies
+git config core.hooksPath .githooks   # once per clone: lint, format and tests before each commit
 uv run pytest -q                 # run tests
 uv run ruff check .              # lint
 uv run python -m cacheflow.mock_worker --port 8001   # start one mock worker

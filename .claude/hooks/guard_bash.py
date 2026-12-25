@@ -67,7 +67,8 @@ WRITES = re.compile(
 # Not results.py or benchmarks/results.py (files, not the directory).
 RESULTS_TEXT = re.compile(r"(?<![\w.-])results(?![\w-]|\.\w)")
 # The only paths that count as safe: strictly under results/simulated/.
-SIMULATED = re.compile(r"^(\./)?results/simulated(/[\w.-]+)*/?$")
+# Components may not be `.` or `..` (results/simulated/../measured).
+SIMULATED = re.compile(r"^(\./)?results/simulated(/(?!\.{1,2}(?:/|$))[\w.-]+)*/?$")
 # Shell operators, longest first, to split glued punctuation such as `)>` or `;(`.
 OPERATORS = [
     "&>>",
@@ -165,6 +166,10 @@ def _only_simulated(command: str, segments: list[list[str]] | None) -> bool:
     if any(s in command for s in ("$(", "`", "<(", ">(")):
         return False
     words = [w for segment in segments for w in segment]
+    # Quotes can split a word in the raw text (.''./meas''ured), so check the
+    # unquoted words too.
+    if any(".." in w or "measured" in w for w in words):
+        return False
     return all(SIMULATED.match(_value(w)) for w in words if RESULTS_TEXT.search(w))
 
 
