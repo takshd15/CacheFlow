@@ -1,6 +1,6 @@
 # Week 1: measure real TTFT with and without prefix caching
 
-**Status:** to do · **Owner:** Taksh · **Roadmap:** `docs/architecture.md`, section 9
+**Status:** built, waiting for review · **Owner:** Taksh · **Roadmap:** `docs/architecture.md`, section 9
 
 ## Goal
 
@@ -8,13 +8,14 @@ Get real numbers for how much vLLM's prefix cache cuts time to first token (TTFT
 
 ## Where we are
 
-- Week 2 code has started: `registry.py`, round-robin and least-load policies, 18 tests. That is fine, but the mock worker must wait for this week's numbers.
-- No measurement yet. No numbers in this file until they are measured.
+- Measured on 2026-12-25. Results, setup and limits: `experiments/week1/notes.md`.
+- The mock worker runs with timings taken from those results.
+- Week 2 code has started: `registry.py`, round-robin and least-load policies.
 
 ## Decide first (write the answer here)
 
 - [x] Model (small, 1–3B, open license): `Qwen/Qwen3-1.7B` (Apache-2.0, 40,960-token context)
-- [x] GPU provider, GPU type and **budget limit** for this week: RunPod Secure Cloud, one RTX A5000 (24 GB), **$5 hard limit**. Check the price on RunPod's own page before renting.
+- [x] GPU provider, GPU type and **budget limit** for this week: one RTX A5000 (24 GB), on-demand, **$5 hard limit**. Planned on RunPod, rented on Vast.ai.
 - [x] vLLM version, and from its source: `v0.35.0`; `--enable-prefix-caching` / `--no-enable-prefix-caching`; block size 64 tokens by default, and only full blocks are reused. `--enable-prompt-tokens-details` reports cached tokens per request.
 
 ## Step 1: plan the test before renting anything
@@ -68,6 +69,6 @@ Write down, here, before the GPU starts:
 
 ## Done when
 
-- [ ] The CSV and the chart exist, with the setup written next to them.
-- [ ] `configs/` holds the mock timings (prefill cost per token, decode cost per token, queue model) taken from the CSV, with a note on how each was derived.
-- [ ] The mock worker, once built, gives cached vs uncached timings that roughly match the CSV (state how close).
+- [x] The CSV and the chart exist, with the setup written next to them.
+- [x] `configs/` holds the mock timings (prefill cost per token, decode cost per token, queue model) taken from the CSV, with a note on how each was derived.
+- [x] The mock worker, once built, gives cached vs uncached timings that roughly match the CSV (state how close). Single requests over 100 ms are within 10%; those under 60 ms are 4 to 12 ms too slow. Full table in the notes.
