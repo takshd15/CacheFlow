@@ -3,12 +3,19 @@
 
 Claude Code sends the tool call as JSON on stdin. This hook answers with a
 decision on stdout:
-  - deny: never allowed (secrets printed, results deleted)
-  - ask:  allowed only after the human confirms (costs money, adds a dependency)
+  - deny: never allowed (secrets printed, measured results deleted)
+  - ask:  allowed only after the human confirms (costs money, adds a
+          dependency, publishes, or cannot be checked)
 Anything else passes without output.
 
 The rules mirror AGENTS.md "Hard rules". A rule there is a request; this hook
-makes the important ones a guarantee. Tests: tests/test_guard_bash.py.
+turns the important ones into a check. Tests: tests/test_guard_bash.py.
+
+Limit: this matches command TEXT. It catches mistakes, not someone set on
+getting around it (a script file that reads .env looks harmless here). The
+patterns therefore err toward asking, and the strongest protections live
+outside the hook: settings.json denies reading .env and editing
+results/measured/, and secrets should not be in the agent's environment at all.
 """
 
 from __future__ import annotations
@@ -17,63 +24,88 @@ import json
 import re
 import sys
 
-# Rule 5: never print secrets. Matches commands that would show a secret value.
+# Rule 5: never print secrets.
 SECRET_PRINT = [
+    # Any mention of a .env file, whatever the program (cat, sort, cp, python -c ...).
+    # .env.example is fine; .envrc is a different file.
+    (r"(^|[\s'\"=/(<:])\.env(?!\.example)(\.[\w-]+)?(?!\w)", "mentions a .env file"),
+    # Dumping the whole environment.
     (
-        r"(^|[;&|]\s*)(env|printenv|export\s+-p|set)\s*($|[;&|>])",
+        r"(^|[;&|(]\s*|\s)(env|export\s+-p|declare\s+-\w*p\w*|set|compgen\s+-v)\s*($|[;&|>)])",
         "dumps all environment variables",
     ),
+    (r"\bprintenv\b", "prints environment variables"),
+    (r"/proc/\S*environ", "reads a process environment"),
     (
-        r"\b(cat|less|more|head|tail|bat|grep|sed|awk)\b[^;&|]*\.env(?!\.example)(\.[\w-]+)?\b",
-        "reads a .env file",
-    ),
-    (
-        r"\becho\b[^;&|]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD)\w*",
+        r"\b(echo|printf)\b[^;&|]*\$\{?\w*(KEY|TOKEN|SECRET|PASSWORD)\w*",
         "prints a secret variable",
     ),
 ]
 
-# Rule 2: measured results are evidence; never delete or overwrite them by command.
-RESULTS_DELETE = [
-    (r"\brm\b[^;&|]*\bresults(/|\b)", "deletes files under results/"),
+# Rule 2: measured results are evidence. Simulated ones can be regenerated.
+DESTRUCTIVE = r"\b(rm|rmdir|mv|truncate|shred|unlink)\b|\s-delete\b"
+RESULTS_DENY = [
+    # A destructive command anywhere in a line that mentions results/measured,
+    # so `cd results/measured && rm *` is caught too.
     (
-        r"\bgit\s+(clean|reset\s+--hard|checkout\s+--\s+results|restore\s+[^;&|]*results)",
-        "can discard results or local work",
+        rf"({DESTRUCTIVE})[\s\S]*results/measured|results/measured[\s\S]*({DESTRUCTIVE})",
+        "can delete measured results",
     ),
+    # git subcommands that throw away work, also after global options (git -C . clean).
+    (r"\bgit\b[^;&|]*\s(clean|restore)\b", "can discard files"),
+    (r"\bgit\b[^;&|]*\sreset\b[^;&|]*--hard", "can discard local work"),
+    (r"\bgit\b[^;&|]*\scheckout\b[^;&|]*\s--(\s|$)", "can discard file changes"),
+]
+RESULTS_ASK = [
+    (
+        rf"({DESTRUCTIVE})[\s\S]*\bresults\b|\bresults\b[\s\S]*({DESTRUCTIVE})",
+        "changes files under results/",
+    ),
+    (r">{1,2}\s*['\"]?\S*results/measured", "writes into measured results"),
 ]
 
-# Rule 4: spending money. GPU and cloud CLIs that can start paid machines.
+# Rule 4: spending money. GPU and cloud CLIs that can start paid machines,
+# matched as a word anywhere (also behind uv run, uvx, sudo, bash -c ...).
 COST = [
-    # Only as the command itself (start of line or after ; & |), so a Python
-    # `lambda` or a grep for "modal" does not trigger it.
     (
-        r"(^|[;&|]\s*)(uv\s+run\s+)?(runpodctl|runpod|vastai|lambda|modal|sky)\s",
+        r"(^|[\s;&|(/'\"])(runpodctl|runpod|vastai|sky|skypilot|modal)(\s|$)",
         "GPU provider CLI (can cost money)",
     ),
-    (r"\baws\s+ec2\s+(run-instances|start-instances)", "starts paid AWS machines"),
     (
-        r"\bgcloud\s+compute\s+instances\s+(create|start)",
+        r"\baws\b[^;&|]*\bec2\b[^;&|]*\b(run-instances|start-instances)\b",
+        "starts paid AWS machines",
+    ),
+    (
+        r"\bgcloud\b[^;&|]*\bcompute\b[^;&|]*\binstances\b[^;&|]*\b(create|start)\b",
         "starts paid Google Cloud machines",
     ),
-    (r"\baz\s+vm\s+(create|start)", "starts paid Azure machines"),
+    (r"\baz\b[^;&|]*\bvm\b[^;&|]*\b(create|start)\b", "starts paid Azure machines"),
 ]
 
 # Rule 4: new dependencies and publishing need the human's OK.
 ASK_OTHER = [
-    (r"\buv\s+(add|pip\s+install)\b", "adds a dependency"),
-    (r"\bpip3?\s+install\b", "adds a dependency"),
-    (r"\bgit\s+push\b", "publishes commits"),
-    (r"\bgh\s+(pr\s+(create|merge)|repo\s+(create|edit))\b", "publishes on GitHub"),
-    (r"\bdocker\s+push\b", "publishes an image"),
+    (r"\buv\b[^;&|]*\s(add|pip\s+install)\b", "adds a dependency"),
+    (r"\bpip3?\b[^;&|]*\sinstall\b", "adds a dependency"),
+    (r"\bgit\b[^;&|]*\spush\b", "publishes commits"),
+    (
+        r"\bgh\b[^;&|]*\s(pr\s+(create|merge)|repo\s+(create|edit|delete)|release\s+create)\b",
+        "publishes on GitHub",
+    ),
+    (r"\bdocker\b[^;&|]*\spush\b", "publishes an image"),
+    # Commands built at run time cannot be checked from their text.
+    (
+        r"\beval\b|\bbase64\s+(-d|--decode)\b|\bxxd\s+-r\b",
+        "built at run time, so the hook cannot check it",
+    ),
 ]
 
 
 def decide(command: str) -> tuple[str, str] | None:
     """Return ("deny" | "ask", reason) for a command, or None to let it pass."""
-    for pattern, reason in SECRET_PRINT + RESULTS_DELETE:
+    for pattern, reason in SECRET_PRINT + RESULTS_DENY:
         if re.search(pattern, command, re.MULTILINE):
             return "deny", reason
-    for pattern, reason in COST + ASK_OTHER:
+    for pattern, reason in RESULTS_ASK + COST + ASK_OTHER:
         if re.search(pattern, command, re.MULTILINE):
             return "ask", reason
     return None
