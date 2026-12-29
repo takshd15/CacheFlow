@@ -1,0 +1,289 @@
+"""Tests for the router. The workers are fake and everything stays in memory."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from cacheflow.policies.base import Worker
+from cacheflow.policies.round_robin import RoundRobinPolicy
+from cacheflow.registry import WorkerRegistry
+from cacheflow.router.app import create_app, make_client
+from cacheflow.router.config import load_config
+
+ROOT = Path(__file__).resolve().parents[1]
+BODY = b'{"prompt": [1, 2, 3],  "stream": true, "unknown": "kept"}'
+SSE = {"content-type": "text/event-stream"}
+Handler = Callable[[httpx.Request], Awaitable[httpx.Response]]
+
+
+class Stream(httpx.AsyncByteStream):
+    """A worker's reply: byte strings to send, events to wait for, errors to raise."""
+
+    def __init__(self, *steps: bytes | asyncio.Event | Exception) -> None:
+        self._steps = steps
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for step in self._steps:
+            if isinstance(step, asyncio.Event):
+                await step.wait()
+            elif isinstance(step, Exception):
+                raise step
+            else:
+                yield step
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def replies(stream: Stream) -> Handler:
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers=SSE, stream=stream)
+
+    return handler
+
+
+class Call:
+    """One request to the router, spoken as raw ASGI so a client can leave early."""
+
+    def __init__(self, handler: Handler, workers: int = 1) -> None:
+        self.registry = WorkerRegistry(
+            Worker(id=f"w{i}", url=f"http://worker-{i}") for i in range(workers)
+        )
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        self._app = create_app(self.registry, RoundRobinPolicy(), client)
+        self.leave = asyncio.Event()
+        self.status = 0
+        self.headers: dict[str, str] = {}
+        self.body = b""
+        self.complete = False
+
+    async def run(self, body: bytes = BODY) -> None:
+        self.status, self.body, self.complete = 0, b"", False
+        incoming = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def receive() -> dict[str, Any]:
+            if incoming:
+                return incoming.pop()
+            await self.leave.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                self.status = message["status"]
+                self.headers = {k.decode(): v.decode() for k, v in message["headers"]}
+            else:
+                self.body += message.get("body", b"")
+                self.complete = not message.get("more_body", False)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/completions",
+            "raw_path": b"/v1/completions",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"content-type", b"application/json")],
+            "client": ("test", 1),
+            "server": ("test", 2),
+        }
+        await self._app(scope, receive, send)
+
+    @property
+    def in_flight(self) -> int:
+        return sum(s.in_flight for s in self.registry.snapshot())
+
+
+async def settle() -> None:
+    """Let every task run until it waits for something."""
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+def test_passes_request_and_reply_on_unchanged() -> None:
+    async def go() -> None:
+        seen: list[httpx.Request] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            stream = Stream(b"data: a\n\nda", b"ta: [DONE]\n\n")
+            return httpx.Response(200, headers=SSE, stream=stream)
+
+        call = Call(handler)
+        await call.run()
+        assert seen[0].url == "http://worker-0/v1/completions"
+        assert seen[0].content == BODY
+        assert call.status == 200
+        assert call.headers["content-type"] == "text/event-stream"
+        assert call.body == b"data: a\n\ndata: [DONE]\n\n"
+        assert call.complete
+        assert call.in_flight == 0
+
+    asyncio.run(go())
+
+
+def test_sends_the_first_piece_before_the_worker_is_done() -> None:
+    async def go() -> None:
+        more = asyncio.Event()
+        call = Call(replies(Stream(b"first ", more, b"second")))
+        task = asyncio.create_task(call.run())
+        await settle()
+        assert (call.body, call.complete, call.in_flight) == (b"first ", False, 1)
+        more.set()
+        await task
+        assert (call.body, call.complete, call.in_flight) == (b"first second", True, 0)
+
+    asyncio.run(go())
+
+
+def test_policy_decides_and_the_header_names_the_worker() -> None:
+    async def go() -> list[str]:
+        async def handler(_: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers=SSE, stream=Stream(b"x"))
+
+        call = Call(handler, workers=2)
+        names = []
+        for _ in range(3):
+            await call.run()
+            names.append(call.headers["x-cacheflow-worker"])
+        return names
+
+    assert asyncio.run(go()) == ["w0", "w1", "w0"]
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (httpx.ConnectError("x"), 502),
+        (httpx.RemoteProtocolError("x"), 502),
+        (httpx.ConnectTimeout("x"), 504),
+        (httpx.ReadTimeout("x"), 504),
+    ],
+)
+def test_failure_before_the_reply_gives_an_error_status(
+    error: Exception, status: int
+) -> None:
+    async def go() -> None:
+        async def handler(_: httpx.Request) -> httpx.Response:
+            raise error
+
+        call = Call(handler)
+        await call.run()
+        assert call.status == status
+        assert json.loads(call.body)["error"]["code"] == status
+        assert call.headers["x-cacheflow-worker"] == "w0"
+        assert call.in_flight == 0
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    ("error", "code"), [(httpx.ReadError("x"), 502), (httpx.ReadTimeout("x"), 504)]
+)
+def test_failure_during_the_reply_never_looks_complete(
+    error: Exception, code: int
+) -> None:
+    async def go() -> None:
+        call = Call(replies(Stream(b"data: a\n\n", error)))
+        await call.run()
+        assert call.status == 200  # already sent
+        events = [e for e in call.body.decode().split("\n\n") if e]
+        assert events[0] == "data: a"
+        assert json.loads(events[1].removeprefix("data: "))["error"]["code"] == code
+        assert len(events) == 2  # no [DONE]
+        assert call.in_flight == 0
+
+    asyncio.run(go())
+
+
+def test_client_leaving_before_the_worker_answers_frees_the_count() -> None:
+    async def go() -> None:
+        async def handler(_: httpx.Request) -> httpx.Response:
+            await asyncio.Event().wait()  # never answers
+            raise AssertionError
+
+        call = Call(handler)
+        task = asyncio.create_task(call.run())
+        await settle()
+        assert call.in_flight == 1
+        call.leave.set()
+        await task
+        assert call.in_flight == 0
+
+    asyncio.run(go())
+
+
+def test_client_leaving_during_the_reply_closes_the_worker_stream() -> None:
+    async def go() -> None:
+        stream = Stream(b"data: a\n\n", asyncio.Event())
+        call = Call(replies(stream))
+        task = asyncio.create_task(call.run())
+        await settle()
+        assert (call.in_flight, stream.closed) == (1, False)
+        call.leave.set()
+        await task
+        assert (call.in_flight, stream.closed) == (0, True)
+
+    asyncio.run(go())
+
+
+def test_worker_errors_are_passed_on() -> None:
+    async def go() -> None:
+        async def handler(_: httpx.Request) -> httpx.Response:
+            stream = Stream(b'{"error": "no such model"}')
+            return httpx.Response(404, stream=stream)
+
+        call = Call(handler)
+        await call.run()
+        assert (call.status, json.loads(call.body)) == (404, {"error": "no such model"})
+
+    asyncio.run(go())
+
+
+def test_no_workers_gives_503() -> None:
+    async def go() -> None:
+        call = Call(replies(Stream()), workers=0)
+        await call.run()
+        assert call.status == 503
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b'{"prompt": "secret"}', b'{"prompt": []}', b'{"x": "secret"}', b"secret", b""],
+)
+def test_bad_requests_are_refused_without_repeating_them(body: bytes) -> None:
+    async def go() -> None:
+        async def handler(_: httpx.Request) -> httpx.Response:
+            raise AssertionError("must not reach a worker")
+
+        call = Call(handler)
+        await call.run(body)
+        assert call.status == 400
+        assert b"secret" not in call.body
+
+    asyncio.run(go())
+
+
+def test_local_config_has_four_workers_and_a_policy() -> None:
+    config = load_config(ROOT / "configs/local.toml")
+    assert len(WorkerRegistry(config.workers).snapshot()) == 4
+    assert isinstance(config.make_policy(), RoundRobinPolicy)
+    assert make_client(config).timeout == httpx.Timeout(120, connect=5)
+
+
+def test_unknown_policy_is_refused(tmp_path: Path) -> None:
+    text = (ROOT / "configs/local.toml").read_text(encoding="utf-8")
+    path = tmp_path / "bad.toml"
+    path.write_text(text.replace('"round_robin"', '"fastest"'), encoding="utf-8")
+    with pytest.raises(ValueError, match="round_robin, least_load"):
+        load_config(path)

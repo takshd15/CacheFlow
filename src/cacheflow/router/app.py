@@ -1,0 +1,205 @@
+"""The router's HTTP side: check a request, pick a worker, pass its reply on."""
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from importlib.metadata import version as package_version
+from typing import Annotated, Any
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from pydantic import BaseModel, Field, ValidationError
+from starlette.types import Receive, Scope, Send
+
+from cacheflow.policies.base import NoWorkersError, RouteRequest, RoutingPolicy
+from cacheflow.registry import WorkerRegistry
+from cacheflow.router.config import RouterConfig
+
+WORKER_HEADER = "x-cacheflow-worker"
+log = logging.getLogger(__name__)
+
+
+class CompletionRequest(BaseModel):
+    """What the router reads. The worker gets the original body and checks the rest."""
+
+    prompt: Annotated[
+        tuple[Annotated[int, Field(ge=0)], ...],
+        Field(min_length=1),
+    ]
+
+
+def make_client(config: RouterConfig) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(config.read_s, connect=config.connect_s),
+        limits=httpx.Limits(
+            # No limit: otherwise requests would queue here, unseen by the policies.
+            max_connections=None,
+            max_keepalive_connections=None,
+            # Shorter than the 5 s after which uvicorn closes an idle connection,
+            # so the router does not send on one that is just being closed.
+            keepalive_expiry=2,
+        ),
+        trust_env=False,  # never send prompts through a proxy
+    )
+
+
+def error_body(status: int, kind: str, message: str) -> dict[str, Any]:
+    """Same shape as vLLM's errors."""
+    return {"error": {"message": message, "type": kind, "param": None, "code": status}}
+
+
+class Forward(Response):
+    """Sends one request to a worker and passes the reply on as it arrives.
+
+    Everything happens inside __call__, so the in-flight count goes up and down in
+    one `with` block and cannot leak, whichever way the request ends.
+    """
+
+    def __init__(
+        self,
+        body: bytes,
+        request: RouteRequest,
+        registry: WorkerRegistry,
+        policy: RoutingPolicy,
+        client: httpx.AsyncClient,
+    ) -> None:
+        super().__init__()  # FastAPI reads attributes that this sets
+        self._body = body
+        self._request = request
+        self._registry = registry
+        self._policy = policy
+        self._client = client
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Watch for the client leaving, also while the worker is still silent.
+        forward = asyncio.create_task(self._forward(scope, receive, send))
+        gone = asyncio.create_task(self._client_gone(receive))
+        try:
+            await asyncio.wait({forward, gone}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            gone.cancel()
+            forward.cancel()  # does nothing if it has finished
+            await asyncio.gather(forward, gone, return_exceptions=True)
+        if not forward.cancelled():
+            forward.result()  # raise what went wrong, if anything
+
+    @staticmethod
+    async def _client_gone(receive: Receive) -> None:
+        while (await receive())["type"] != "http.disconnect":
+            pass
+
+    async def _forward(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            # No await between choosing and counting: no other request can get in
+            # between and see the old count.
+            worker = self._policy.choose(self._request, self._registry.snapshot())
+        except NoWorkersError:
+            body = error_body(503, "ServiceUnavailable", "no worker is available")
+            await JSONResponse(body, 503)(scope, receive, send)
+            return
+
+        streaming: bool | None = None  # None until the reply has started
+        failure: dict[str, Any] | None = None
+        with self._registry.track(worker):
+            try:
+                async with self._client.stream(
+                    "POST",
+                    f"{worker.url}/v1/completions",
+                    content=self._body,
+                    headers={
+                        "content-type": "application/json",
+                        "accept-encoding": "identity",
+                    },
+                ) as reply:
+                    kind = reply.headers.get("content-type", "application/json")
+                    await send(
+                        {
+                            "type": "http.response.start",
+                            "status": reply.status_code,
+                            "headers": [
+                                (b"content-type", kind.encode()),
+                                (WORKER_HEADER.encode(), worker.id.encode()),
+                            ],
+                        }
+                    )
+                    streaming = kind.startswith("text/event-stream")
+                    async for chunk in reply.aiter_raw():
+                        await send(
+                            {
+                                "type": "http.response.body",
+                                "body": chunk,
+                                "more_body": True,
+                            }
+                        )
+            except httpx.TransportError as exc:
+                # The exception type only: never log anything from the request.
+                log.warning("worker %s: %s", worker.id, type(exc).__name__)
+                if streaming is False:
+                    raise  # breaks the connection: half a JSON reply is no reply
+                if isinstance(exc, httpx.TimeoutException):
+                    message = f"worker {worker.id} did not answer in time"
+                    failure = error_body(504, "GatewayTimeout", message)
+                else:
+                    message = f"lost or no connection to worker {worker.id}"
+                    failure = error_body(502, "BadGateway", message)
+
+        # The count is down before the client sees the end of the reply.
+        if failure is not None and streaming is None:
+            status = failure["error"]["code"]
+            headers = {WORKER_HEADER: worker.id}
+            await JSONResponse(failure, status, headers)(scope, receive, send)
+            return
+        # Too late for an error status. An error event and no [DONE], so that a
+        # broken reply never looks complete.
+        end = (
+            b"" if failure is None else f"\n\ndata: {json.dumps(failure)}\n\n".encode()
+        )
+        await send({"type": "http.response.body", "body": end, "more_body": False})
+
+
+def create_app(
+    registry: WorkerRegistry, policy: RoutingPolicy, client: httpx.AsyncClient
+) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        async with client:
+            yield
+
+    app = FastAPI(title="CacheFlow router", lifespan=lifespan)
+
+    @app.post("/v1/completions", response_model=None)
+    async def completions(http: Request) -> Response:
+        body = await http.body()
+        try:
+            request = CompletionRequest.model_validate_json(body)
+        except ValidationError as exc:
+            # Name the field only: the full error would repeat the prompt.
+            first = exc.errors(include_input=False, include_url=False)[0]
+            field = ".".join(str(part) for part in first["loc"]) or "body"
+            message = f"{field}: {first['msg']}"
+            return JSONResponse(error_body(400, "BadRequestError", message), 400)
+        route = RouteRequest(prompt_token_ids=request.prompt)
+        return Forward(body, route, registry, policy, client)
+
+    @app.get("/health")
+    async def health() -> PlainTextResponse:
+        return PlainTextResponse("")
+
+    @app.get("/version")
+    async def version() -> dict[str, str]:
+        return {"version": f"cacheflow router {package_version('cacheflow')}"}
+
+    @app.get("/metrics")
+    async def metrics() -> PlainTextResponse:
+        # Only what is needed to check the counts. The rest is Week 4.
+        lines = ["# TYPE cacheflow_in_flight_requests gauge"]
+        lines += [
+            f'cacheflow_in_flight_requests{{worker="{s.worker.id}"}} {s.in_flight}'
+            for s in registry.snapshot()
+        ]
+        return PlainTextResponse("\n".join(lines) + "\n")
+
+    return app

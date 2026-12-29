@@ -37,9 +37,9 @@ Everything measured this week is **simulated**. It shows that the code works, no
 
 **Done when:** it is reviewed and merged with the Week 1 branch.
 
-### 2.2 Router
+### 2.2 Router (built, waiting for review)
 
-- `uv run python -m cacheflow.router --config configs/local.yaml` starts it with 4 workers and one policy from the config.
+- `uv run python -m cacheflow.router --config configs/local.toml` starts it with 4 workers and one policy from the config.
 - Passes the stream on as it arrives; it does not collect the whole answer first.
 - The in-flight count goes back down after success, error, timeout and client disconnect.
 - No worker available: HTTP 503. Every call to a worker has a timeout.
@@ -84,6 +84,7 @@ Write the plan here before running: request rates from light to overloaded, warm
 
 - What the mock leaves out: `experiments/week1/notes.md`. It matters most for multi-turn chat, because replies do not enter its cache, and for short prompts that arrive together.
 - If the router's scoring formula copies the mock's own delay formula, simulated results will flatter it. Only Week 5 can test the formula.
+- Until health checks exist (Week 4), least load prefers a dead worker: its requests fail at once, so its in-flight count stays low and it gets even more of them.
 - All 4 mock workers run on one computer. If the computer itself is overloaded, the timings are wrong: check CPU use during the runs.
 
 ## Done when

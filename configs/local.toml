@@ -1,0 +1,28 @@
+# Router settings for local development with 4 mock workers.
+# Start the workers first: python -m cacheflow.mock_worker --port 8001 (to 8004)
+
+policy = "round_robin"  # or "least_load"
+port = 8000
+
+[timeouts]
+# Starting guesses. With 2 s to connect, 1 of 160 requests sent at the same moment
+# timed out on a busy laptop although its worker was fine.
+connect_s = 5
+# Longest silence from a worker. It includes waiting in the worker's queue.
+read_s = 120
+
+[[workers]]
+id = "w0"
+url = "http://127.0.0.1:8001"
+
+[[workers]]
+id = "w1"
+url = "http://127.0.0.1:8002"
+
+[[workers]]
+id = "w2"
+url = "http://127.0.0.1:8003"
+
+[[workers]]
+id = "w3"
+url = "http://127.0.0.1:8004"
