@@ -5,7 +5,7 @@ did not fit, because later tokens of a prompt cost more than earlier ones. How i
 fitted: experiments/week1/notes.md
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
@@ -22,4 +22,16 @@ class ReadingTime:
             + self.ms_per_prompt_token * prompt_tokens
             + self.ms_per_uncached_token * (prompt_tokens - cached_tokens)
             + self.ms_per_squared_token * (prompt_tokens**2 - cached_tokens**2)
+        )
+
+    def with_new_text_cost(self, factor: float) -> "ReadingTime":
+        """Wrong on purpose, for tests: new text costs `factor` times as much.
+
+        Making every number wrong by the same factor would test nothing: all scores
+        change by that factor, so the same worker still has the lowest one.
+        """
+        return replace(
+            self,
+            ms_per_uncached_token=self.ms_per_uncached_token * factor,
+            ms_per_squared_token=self.ms_per_squared_token * factor,
         )

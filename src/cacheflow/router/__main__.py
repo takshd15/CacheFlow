@@ -16,10 +16,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="The CacheFlow router.")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--policy", choices=POLICIES, help="instead of the config's")
+    parser.add_argument(
+        "--new-text-cost",
+        type=float,
+        default=1,
+        help="for tests: 0.5 makes cache_load think new text is read twice as fast",
+    )
     args = parser.parse_args()
+    if args.new_text_cost <= 0:
+        parser.error("--new-text-cost must be above 0")
     config = load_config(args.config)
     if args.policy:
         config = replace(config, policy=args.policy)
+    reading_time = config.reading_time.with_new_text_cost(args.new_text_cost)
+    config = replace(config, reading_time=reading_time)
     registry = WorkerRegistry(config.workers, config.max_age_s)
     client = make_client(config)
     # A reading that takes longer than max_age_s would be too old on arrival.

@@ -44,14 +44,17 @@ def full_rate(workload: str, workers: int) -> float:
 
 
 @contextmanager
-def servers(config: RouterConfig, policy: str) -> Iterator[None]:
+def servers(
+    config: RouterConfig, policy: str, new_text_cost: float = 1
+) -> Iterator[None]:
     """Fresh workers, so with empty caches, and a fresh router."""
     ports = [worker.url.rsplit(":", 1)[1] for worker in config.workers]
     commands = [["cacheflow.mock_worker", "--port", port] for port in ports]
     urls = [worker.url for worker in config.workers]
     if policy != DIRECT:
         router = ["cacheflow.router", "--config", str(ROUTER_CONFIG)]
-        commands.append([*router, "--policy", policy])
+        router += ["--policy", policy, "--new-text-cost", str(new_text_cost)]
+        commands.append(router)
         urls.append(f"http://127.0.0.1:{config.port}")
     for url in urls:  # an old server would quietly spoil the results
         if is_up(url):
@@ -127,11 +130,21 @@ def main() -> None:
         help=f"{DIRECT} only runs with the workload unique",
     )
     parser.add_argument("--runs", type=int, choices=(1, 2, 3), default=len(SEEDS))
+    parser.add_argument(
+        "--new-text-cost",
+        type=float,
+        help="wrong estimates for cache_load: 0.5 = thinks new text costs half",
+    )
     args = parser.parse_args()
     if not 0 <= args.warmup < args.seconds:
         parser.error("--warmup must be shorter than --seconds")
     if args.rate is not None and args.rate <= 0:
         parser.error("--rate must be above 0")
+    if args.new_text_cost is not None:
+        if args.new_text_cost <= 0:
+            parser.error("--new-text-cost must be above 0")
+        if args.policies != ["cache_load"]:
+            parser.error("--new-text-cost needs --policies cache_load")
 
     config = load_config(ROUTER_CONFIG)
     commit = git_commit()
@@ -144,7 +157,9 @@ def main() -> None:
         if policy != DIRECT or workload == "unique"
     ]
     for number, (run_number, workload, load, policy) in enumerate(todo, start=1):
-        path = args.out / f"{workload}_{load}_{policy}_run{run_number}.csv"
+        # Wrong estimates get their own name, so they are never mixed with right ones.
+        name = f"{policy}_x{args.new_text_cost:g}" if args.new_text_cost else policy
+        path = args.out / f"{workload}_{load}_{name}_run{run_number}.csv"
         if path.exists():
             continue
         rate = args.rate or round(
@@ -152,11 +167,11 @@ def main() -> None:
         )
         count = max(1, round(rate * args.seconds))
         seed = SEEDS[run_number - 1]
-        with servers(config, policy):
+        with servers(config, policy, args.new_text_cost or 1):
             results = asyncio.run(send_all(config, policy, workload, seed, rate, count))
         setup: dict[str, object] = {
             "workload": workload,
-            "policy": policy,
+            "policy": name,
             "workers": f"{len(config.workers)} mock workers (simulated)",
             "load": load,
             "rate per s": rate,

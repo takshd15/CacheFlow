@@ -52,6 +52,24 @@ def test_leaves_the_cache_once_waiting_costs_more_than_reading(
     assert send(policy, QUESTION, "w0", "w1")[1].id == expected
 
 
+def test_wrong_cost_of_new_text_changes_when_it_leaves_the_cache() -> None:
+    def pick(reading_time: ReadingTime) -> str:
+        tree = PrefixTree(block_size=2, max_tokens_per_worker=100)
+        tree.insert(DOCUMENT, "w1")
+        policy = CacheLoadPolicy(tree, reading_time)
+        keep_busy(policy, "w1", 1)
+        return send(policy, QUESTION, "w0", "w1")[1].id
+
+    # Waiting on w1 costs 50 + 10 ms, and reading there 50 + 20 ms: together 130.
+    # Reading everything on w0 costs 50 + 100 = 150, so w1 wins.
+    right = ReadingTime(50, 0, 10, 0)
+    assert pick(right) == "w1"
+    # At half the cost: 55 + 60 = 115 on w1, but 50 + 50 = 100 on w0.
+    assert pick(right.with_new_text_cost(0.5)) == "w0"
+    # Everything wrong by the same factor changes nothing.
+    assert pick(ReadingTime(25, 0, 5, 0)) == "w1"
+
+
 def test_without_cached_text_the_shortest_wait_wins() -> None:
     policy = new_policy()
     keep_busy(policy, "w0", 5)

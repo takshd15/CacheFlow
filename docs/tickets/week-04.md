@@ -67,7 +67,7 @@ Tests: a quiet worker with the text wins; a busy one loses to a free one once wa
 ### 4.3 Measure (agent)
 
 - 60 runs, about 45 minutes: 4 policies, 3 seeds; `documents` 10.2/s, `chat` 62/s, `unique` 35/s, `one_app` 80/s, `viral` 50/s.
-- 12 more runs with **wrong** estimates (reading time 50% too low and 50% too high), on `documents` and `viral`. On a real GPU the estimates will be wrong too.
+- 12 more runs with **wrong** estimates (the cost of reading new text 50% too low and 50% too high), on `documents` and `viral`. On a real GPU the estimates will be wrong too. Changed before the runs: making *all* estimates wrong by the same factor would test nothing, because every score changes by that factor and the same worker still wins.
 - Taksh writes down what they expect **before** the runs.
 
 **Done when:** results, chart and notes are in the repo, better or worse. What we hope for, chosen in advance: mean TTFT at most 10% above the best other policy on every workload.
