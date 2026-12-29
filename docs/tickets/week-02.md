@@ -55,12 +55,14 @@ Everything measured this week is **simulated**. It shows that the code works, no
 
 **Done when:** tests cover a normal reading, a failed one and one that is too old. If the decision above changes least load, Taksh writes that change.
 
-### 2.4 Load generator
+### 2.4 Load generator (built, waiting for review)
 
 - Three workloads, seed 42: shared system prompt, multi-turn chat, repeated documents.
 - One more as a control: unique prompts, where caching should not help.
 - **Open loop:** requests go out on a schedule, even if earlier ones have not finished. Waiting for answers would hide overload.
 - Saves one row per request: workload, policy, worker, send time, prompt tokens, cached tokens, TTFT, total time, error. No prompts.
+- Also saves how late each request was sent. If that grows, this computer cannot keep up and the run does not count.
+- The sizes are choices (`benchmarks/workloads.py`), not real traffic. The documents were sized to need more than one worker's cache but less than four, which is where cache-aware routing can help most. Say so next to the results.
 
 **Done when:** tests show that the same seed gives the same requests at the same times, and that a slow server does not delay the next send.
 

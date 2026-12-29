@@ -42,7 +42,7 @@ uv run pytest -q                 # run tests
 uv run ruff check .              # lint
 uv run python -m cacheflow.mock_worker --port 8001   # start one mock worker
 uv run python -m cacheflow.router --config configs/local.toml
-uv run python benchmarks/run.py --workload shared_prefix --policy round_robin
+uv run python benchmarks/run.py --help   # send one workload to a running router
 ```
 
 Only run commands whose files already exist. If a command fails because something is not built yet, say so rather than working around it.

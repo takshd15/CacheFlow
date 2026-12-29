@@ -183,6 +183,7 @@ def create_app(
     policy: RoutingPolicy,
     client: httpx.AsyncClient,
     poller: LoadPoller | None = None,
+    policy_name: str = "",
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -216,7 +217,9 @@ def create_app(
 
     @app.get("/version")
     async def version() -> dict[str, str]:
-        return {"version": f"cacheflow router {package_version('cacheflow')}"}
+        name = f"cacheflow router {package_version('cacheflow')}"
+        # The load generator writes the policy into its results.
+        return {"version": name, "policy": policy_name}
 
     @app.get("/metrics")
     async def metrics() -> PlainTextResponse:

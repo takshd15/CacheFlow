@@ -34,6 +34,7 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["benchmarks"]
 addopts = "-q"
 
 [tool.ruff.lint.per-file-ignores]
