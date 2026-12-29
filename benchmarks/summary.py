@@ -132,6 +132,7 @@ def draw(groups: dict[Key, list[RunSummary]], out: Path) -> None:
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import LogLocator, NullFormatter
 
     workloads = sorted({workload for workload, _, _ in groups})
     charts = (
@@ -183,6 +184,8 @@ def draw(groups: dict[Key, list[RunSummary]], out: Path) -> None:
                 axes.yaxis.set_major_formatter("{x:.0%}")
             else:
                 axes.set_yscale("log")
+                axes.yaxis.set_major_locator(LogLocator(subs=(1, 2, 5)))
+                axes.yaxis.set_minor_formatter(NullFormatter())
                 axes.yaxis.set_major_formatter("{x:,.0f}")
             axes.set_xlim(0, fastest * 1.1)
             axes.grid(axis="y", color="#e5e5e5", linewidth=0.8)
