@@ -11,7 +11,7 @@ A reference to consult when a week needs it, not a list to install up front. Lin
 | 2 | `transformers` tokenizer (same as the model) | Router must tokenize exactly like the worker |
 | 2–4 | pytest, ruff, uv | Tests, linting, environment |
 | 4 | `prometheus-client`, Prometheus, Grafana, Docker Compose | Metrics, dashboard, one-command local setup |
-| 5 | Rented GPUs, vLLM, optionally SGLang | Real benchmarks |
+| 5 | Rented GPUs, vLLM, SGLang router | Real benchmarks |
 | 6 (optional) | Kubernetes | Production-style deployment |
 
 Not needed unless a real problem appears: Redis, Go/Rust, Ray, CUDA kernels, machine-learned routing.

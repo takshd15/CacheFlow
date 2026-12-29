@@ -126,7 +126,7 @@ Create files only when the week that needs them starts.
 | 2 | Router with OpenAI-compatible API and streaming. Round-robin and least-load policies. Registry reading worker `/metrics`. Load generator with 3 workloads (shared system prompt, multi-turn chat, repeated documents). | Load test through the router against 4 mock workers produces baseline results in `results/simulated/` |
 | 3 | Prefix tree with forgetting. Cache-only policy. Unit tests. | Tests pass. Cache-only beats round-robin on the shared-prefix workload (simulated) |
 | 4 | Cache + load policy. Health checks and failover. Prometheus metrics and Grafana dashboard. Docker Compose. | Killing one worker mid-test causes no failed requests after the first error; dashboard shows per-worker load and cache hits |
-| 5 | Real benchmarks on 2–4 rented GPUs, every test planned in advance. All policies × all workloads × rising user counts. Optional: SGLang router for comparison. | Raw results in `results/measured/`, at least 3 runs per setup |
+| 5 | Real benchmarks on 2–4 rented GPUs, every test planned in advance. All policies × all workloads × rising user counts. Required: compare with the SGLang router. Goal, chosen in advance: lower p99 TTFT than SGLang on `documents`. | Raw results in `results/measured/`, at least 3 runs per setup |
 | 6 | Charts, README, architecture diagram, demo video, write-up including what didn't work. Optional Kubernetes. | Someone can clone the repo and run the local demo with one command |
 
 ## 10. How to benchmark fairly
@@ -136,6 +136,7 @@ Create files only when the week that needs them starts.
 - Report median and p99 TTFT, throughput (tokens/sec), cache hit rate, error rate and the router's own added latency.
 - Repeat each run at least 3 times and show the spread.
 - Show where CacheFlow is worse too (for example, unique prompts with no shared prefixes).
+- SGLang comparison: same vLLM servers and traffic for both, and tune both. Choose the settings before the final runs. Report every workload and metric, including where SGLang wins. Check first that its router works with our vLLM version.
 
 ## 11. Reliability and security basics
 
