@@ -1,0 +1,155 @@
+"""Run the Week 2 baseline (plan: docs/tickets/week-02.md, 2.5). SIMULATED results.
+
+    uv run python benchmarks/baseline.py
+
+Starts fresh mock workers and a fresh router for every run. Runs that already have
+a file are skipped, so it can be stopped with Ctrl+C and started again.
+"""
+
+import argparse
+import asyncio
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+from loadgen import Result, make_sender, run
+from run import git_commit, make_client, save, summarize
+from workloads import WORKLOADS, plan
+
+from cacheflow.mock_worker.engine import load_config as load_mock_config
+from cacheflow.router.config import RouterConfig, load_config
+
+ROUTER_CONFIG = Path("configs/local.toml")
+MOCK_CONFIG = Path("configs/mock_worker.toml")
+LOADS = {"light": 0.4, "busy": 0.8, "overloaded": 1.2}
+POLICIES = ("round_robin", "least_load")
+SEEDS = (42, 43, 44)
+DIRECT = "direct"  # the control: straight to the workers, without the router
+
+
+def full_rate(workload: str, workers: int) -> float:
+    """Requests per second that the workers can prefill without any cache hits."""
+    timing = load_mock_config(MOCK_CONFIG).timing
+    lengths = [len(r.prompt) for r in plan(workload, seed=0, rate=1, count=2000)]
+    mean_ms = sum(timing.prefill_ms(n, 0) for n in lengths) / len(lengths)
+    return workers * 1000 / mean_ms
+
+
+@contextmanager
+def servers(config: RouterConfig, policy: str) -> Iterator[None]:
+    """Fresh workers, so with empty caches, and a fresh router."""
+    ports = [worker.url.rsplit(":", 1)[1] for worker in config.workers]
+    commands = [["cacheflow.mock_worker", "--port", port] for port in ports]
+    urls = [worker.url for worker in config.workers]
+    if policy != DIRECT:
+        router = ["cacheflow.router", "--config", str(ROUTER_CONFIG)]
+        commands.append([*router, "--policy", policy])
+        urls.append(f"http://127.0.0.1:{config.port}")
+    for url in urls:  # an old server would quietly spoil the results
+        if is_up(url):
+            raise SystemExit(f"{url} is already in use: stop that server first")
+    started: list[subprocess.Popen[bytes]] = []
+    try:
+        for command in commands:
+            started.append(subprocess.Popen([sys.executable, "-m", *command]))
+        deadline = time.monotonic() + 60
+        while not all(is_up(url) for url in urls):
+            if time.monotonic() > deadline or any(
+                p.poll() is not None for p in started
+            ):
+                raise SystemExit("a worker or the router did not start")
+            time.sleep(0.2)
+        yield
+    finally:
+        for process in started:
+            process.terminate()
+        for process in started:
+            process.wait()
+
+
+def is_up(url: str) -> bool:
+    try:
+        return httpx.get(f"{url}/health", trust_env=False, timeout=2).is_success
+    except httpx.HTTPError:
+        return False
+
+
+async def send_all(
+    config: RouterConfig, policy: str, workload: str, seed: int, rate: float, count: int
+) -> list[Result]:
+    requests = plan(workload, seed, rate, count)
+    model = load_mock_config(MOCK_CONFIG).model
+    if policy != DIRECT:
+        async with make_client(f"http://127.0.0.1:{config.port}") as client:
+            return await run(requests, model, make_sender(client))
+
+    clients = [make_client(worker.url) for worker in config.workers]
+    senders = [make_sender(client) for client in clients]
+
+    async def in_turn(body: bytes, result: Result) -> None:
+        turn = result.request % len(senders)
+        await senders[turn](body, result)
+        result.worker = config.workers[turn].id
+
+    try:
+        return await run(requests, model, in_turn)
+    finally:
+        for client in clients:
+            await client.aclose()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run the simulated Week 2 baseline.")
+    parser.add_argument(
+        "--out", type=Path, default=Path("results/simulated/week2_baseline")
+    )
+    parser.add_argument("--seconds", type=float, default=45, help="length of a run")
+    parser.add_argument("--warmup", type=float, default=15, help="part of --seconds")
+    parser.add_argument("--workloads", nargs="+", choices=WORKLOADS, default=WORKLOADS)
+    parser.add_argument("--runs", type=int, choices=(1, 2, 3), default=len(SEEDS))
+    args = parser.parse_args()
+    if not 0 <= args.warmup < args.seconds:
+        parser.error("--warmup must be shorter than --seconds")
+
+    config = load_config(ROUTER_CONFIG)
+    commit = git_commit()
+    todo = [
+        (run_number, workload, load, policy)
+        for run_number in range(1, args.runs + 1)
+        for workload in args.workloads
+        for load in LOADS
+        for policy in (*POLICIES, *([DIRECT] if workload == "unique" else []))
+    ]
+    for number, (run_number, workload, load, policy) in enumerate(todo, start=1):
+        path = args.out / f"{workload}_{load}_{policy}_run{run_number}.csv"
+        if path.exists():
+            continue
+        rate = round(LOADS[load] * full_rate(workload, len(config.workers)), 1)
+        count = max(1, round(rate * args.seconds))
+        seed = SEEDS[run_number - 1]
+        with servers(config, policy):
+            results = asyncio.run(send_all(config, policy, workload, seed, rate, count))
+        setup: dict[str, object] = {
+            "workload": workload,
+            "policy": policy,
+            "workers": f"{len(config.workers)} mock workers (simulated)",
+            "load": load,
+            "rate per s": rate,
+            "requests": count,
+            "warm-up s": args.warmup,
+            "run": run_number,
+            "seed": seed,
+            "commit": commit,
+            "date": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        save(path, setup, results)
+        print(f"[{number}/{len(todo)}] {path.stem}\n{summarize(results)}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

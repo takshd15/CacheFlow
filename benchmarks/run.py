@@ -24,6 +24,19 @@ from loadgen import Result, make_sender, run
 from workloads import WORKLOADS, plan
 
 
+def make_client(base_url: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url=base_url,
+        # Longer than the router's own limit, so its error arrives, not ours.
+        timeout=httpx.Timeout(150, connect=10),
+        # The limit on idle connections keeps httpx fast; see router/app.py.
+        limits=httpx.Limits(
+            max_connections=None, max_keepalive_connections=20, keepalive_expiry=2
+        ),
+        trust_env=False,
+    )
+
+
 def git_commit() -> str:
     def git(*args: str) -> str:
         command = ["git", *args]
@@ -84,13 +97,7 @@ async def main() -> None:
         parser.error(f"{args.out} already exists")
 
     requests = plan(args.workload, args.seed, args.rate, args.count)
-    async with httpx.AsyncClient(
-        base_url=args.base_url,
-        # Longer than the router's own limit, so its error arrives, not ours.
-        timeout=httpx.Timeout(150, connect=10),
-        limits=httpx.Limits(max_connections=None, keepalive_expiry=2),
-        trust_env=False,
-    ) as client:
+    async with make_client(args.base_url) as client:
         router = (await client.get("/version")).raise_for_status().json()
         setup = {
             "workload": args.workload,

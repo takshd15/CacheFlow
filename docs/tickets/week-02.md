@@ -68,7 +68,22 @@ Everything measured this week is **simulated**. It shows that the code works, no
 
 ### 2.5 Baseline run
 
-Write the plan here before running: request rates from light to overloaded, warm-up, length of each run.
+**The plan** (`benchmarks/baseline.py`), written before running:
+
+| Workload | Light (40%) | Busy (80%) | Overloaded (120%) |
+|---|---|---|---|
+| `shared_prefix` | 16/s | 33/s | 49/s |
+| `chat` | 31/s | 62/s | 93/s |
+| `documents` | 3.4/s | 6.8/s | 10/s |
+| `unique` | 17.5/s | 35/s | 52.5/s |
+
+- 100% is what 4 workers can prefill **without any cache hits**, calculated from `configs/mock_worker.toml`. With cache hits they can do more, so 120% need not be an overload for the first three workloads.
+- Each run sends requests for 45 s. The first 15 s are warm-up, reported separately as cold start.
+- 3 runs per setting, with seeds 42, 43 and 44. Both policies get the same traffic in each run. The mock has no randomness of its own, so repeating one seed would hide the spread.
+- Workers and router are restarted before every run. The two policies run right after each other, so a slow moment on the computer is less likely to hit only one.
+- Control: `unique` is also sent straight to the workers in turn, without the router. Round-robin makes the same choices, so the difference is the router's own added delay.
+- A run does not count if requests were sent more than 50 ms late: then this computer could not keep up.
+- 81 runs, a bit over an hour. Close other programs first.
 
 - Round-robin and least load, every workload and rate, 3 runs each. Restart the workers between runs so each starts with an empty cache.
 - Raw rows in `results/simulated/`, with a header: config, seed, commit, date.

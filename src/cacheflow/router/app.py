@@ -38,7 +38,9 @@ def make_client(config: RouterConfig) -> httpx.AsyncClient:
         limits=httpx.Limits(
             # No limit: otherwise requests would queue here, unseen by the policies.
             max_connections=None,
-            max_keepalive_connections=None,
+            # Idle ones only. Without a limit, httpcore 1.0.9 recounts all connections
+            # for every idle one, which took seconds after a burst of 160 requests.
+            max_keepalive_connections=20,
             # Shorter than the 5 s after which uvicorn closes an idle connection,
             # so the router does not send on one that is just being closed.
             keepalive_expiry=2,

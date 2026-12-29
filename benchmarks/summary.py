@@ -1,0 +1,189 @@
+"""Turn the baseline CSVs into a table and a chart. The results are SIMULATED.
+
+    uv run python benchmarks/summary.py results/simulated/week2_baseline
+
+Prints a Markdown table and saves chart.png in the same folder.
+"""
+
+import argparse
+import csv
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from statistics import median
+
+from run import percentile
+
+MAX_LATE_MS = 50  # later than this: the computer could not keep up
+COLORS = {"round_robin": "#257de0", "least_load": "#f47230"}
+Key = tuple[str, float, str]  # workload, rate, policy
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    """One run, without its warm-up except for `cold_ms`."""
+
+    median_ms: float
+    p99_ms: float
+    cold_ms: float  # median TTFT during the warm-up
+    tokens_per_s: float
+    hit_rate: float
+    error_rate: float
+    late_ms: float
+
+
+def read(path: Path) -> tuple[dict[str, str], list[dict[str, str]]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    header = [line for line in lines if line.startswith("#")]
+    setup = dict(line[1:].strip().split(": ", 1) for line in header)
+    return setup, list(csv.DictReader(lines[len(header) :]))
+
+
+def summarize_run(rows: list[dict[str, str]], warmup_s: float) -> RunSummary:
+    cold = [r for r in rows if float(r["planned_s"]) < warmup_s]
+    warm = [r for r in rows if float(r["planned_s"]) >= warmup_s]
+    good = [r for r in warm if not r["error"]]
+    ttft = [float(r["ttft_ms"]) for r in good]
+    # From the first send to the last token, so a backlog lowers the throughput.
+    start = min(float(r["planned_s"]) for r in warm)
+    end = max(
+        (float(r["planned_s"]) + float(r["total_ms"]) / 1000 for r in good),
+        default=start,
+    )
+    tokens = sum(int(r["output_tokens"]) for r in good)
+    nan = float("nan")
+    return RunSummary(
+        median_ms=median(ttft) if ttft else nan,
+        p99_ms=percentile(ttft, 99) if ttft else nan,
+        cold_ms=median([float(r["ttft_ms"]) for r in cold if not r["error"]] or [nan]),
+        tokens_per_s=tokens / (end - start) if end > start else nan,
+        hit_rate=sum(int(r["cached_tokens"] or 0) for r in good)
+        / max(1, sum(int(r["prompt_tokens"]) for r in good)),
+        error_rate=1 - len(good) / len(warm),
+        late_ms=max(float(r["sent_late_ms"]) for r in rows),
+    )
+
+
+def load(folder: Path) -> dict[Key, list[RunSummary]]:
+    groups: dict[Key, list[RunSummary]] = defaultdict(list)
+    commits = set()
+    for path in sorted(folder.glob("*.csv")):
+        setup, rows = read(path)
+        key = setup["workload"], float(setup["rate per s"]), setup["policy"]
+        groups[key].append(summarize_run(rows, float(setup["warm-up s"])))
+        commits.add(setup["commit"])
+    if not groups:
+        raise SystemExit(f"no CSV files in {folder}")
+    if len(commits) > 1:
+        raise SystemExit(f"these files come from different versions: {commits}")
+    return dict(sorted(groups.items()))
+
+
+def spread(values: list[float]) -> str:
+    """Median of the runs, with the lowest and highest run."""
+    return f"{median(values):,.0f} ({min(values):,.0f}–{max(values):,.0f})"
+
+
+def table(groups: dict[Key, list[RunSummary]]) -> str:
+    lines = [
+        "**Simulated** with mock workers. TTFT in ms: median of the runs (lowest–"
+        "highest run).",
+        "",
+        "| Workload | Rate/s | Policy | Runs | Median TTFT | p99 TTFT | Cold start "
+        "| Tokens/s | Cache hits | Errors | Sent late (max ms) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for (workload, rate, policy), runs in groups.items():
+        late = max(r.late_ms for r in runs)
+        cells = [
+            workload,
+            f"{rate:g}",
+            policy,
+            str(len(runs)),
+            spread([r.median_ms for r in runs]),
+            spread([r.p99_ms for r in runs]),
+            spread([r.cold_ms for r in runs]),
+            f"{median(r.tokens_per_s for r in runs):,.0f}",
+            f"{median(r.hit_rate for r in runs):.0%}",
+            f"{max(r.error_rate for r in runs):.1%}",
+            f"{late:.0f}" + (" **does not count**" if late > MAX_LATE_MS else ""),
+        ]
+        lines.append(f"| {' | '.join(cells)} |")
+    return "\n".join(lines)
+
+
+def draw(groups: dict[Key, list[RunSummary]], out: Path) -> None:
+    # Imported here so the functions above can be tested without matplotlib.
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    workloads = sorted({workload for workload, _, _ in groups})
+    figure, grid = plt.subplots(
+        2,
+        len(workloads),
+        figsize=(3.4 * len(workloads), 6.5),
+        sharex="col",
+        sharey="row",
+        squeeze=False,
+        layout="constrained",
+    )
+    for column, workload in enumerate(workloads):
+        for row, (field, name) in enumerate(
+            (("median_ms", "Median TTFT (ms)"), ("p99_ms", "p99 TTFT (ms)"))
+        ):
+            axes = grid[row][column]
+            for policy, color in COLORS.items():
+                points = [
+                    (rate, [getattr(r, field) for r in runs])
+                    for (w, rate, p), runs in groups.items()
+                    if (w, p) == (workload, policy)
+                ]
+                middle = [median(values) for _, values in points]
+                axes.errorbar(
+                    [rate for rate, _ in points],
+                    middle,
+                    yerr=[
+                        [m - min(v) for m, (_, v) in zip(middle, points, strict=True)],
+                        [max(v) - m for m, (_, v) in zip(middle, points, strict=True)],
+                    ],
+                    color=color,
+                    linewidth=2,
+                    marker="o",
+                    markersize=8,
+                    markeredgecolor="white",
+                    capsize=3,
+                    label=policy,
+                )
+            axes.set_yscale("log")
+            axes.yaxis.set_major_formatter("{x:,.0f}")
+            axes.set_xlim(left=0)
+            axes.grid(axis="y", color="#e5e5e5", linewidth=0.8)
+            axes.set_axisbelow(True)
+            axes.spines[["top", "right"]].set_visible(False)
+            axes.tick_params(colors="#666666")
+            if column == 0:
+                axes.set_ylabel(f"{name}, log scale", color="#666666")
+            if row == 0:
+                axes.set_title(workload, color="#191919")
+            else:
+                axes.set_xlabel("Requests per second", color="#666666")
+    figure.suptitle("Simulated TTFT with 4 mock workers, by policy", color="#191919")
+    handles, labels = grid[0][0].get_legend_handles_labels()
+    figure.legend(handles, labels, loc="outside lower center", ncols=2, frameon=False)
+    figure.savefig(out, dpi=160)
+    plt.close(figure)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Summarize the simulated baseline.")
+    parser.add_argument("folder", type=Path)
+    folder = parser.parse_args().folder
+    groups = load(folder)
+    print(table(groups))
+    draw(groups, folder / "chart.png")
+
+
+if __name__ == "__main__":
+    main()

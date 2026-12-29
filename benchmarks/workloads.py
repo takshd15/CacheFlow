@@ -13,7 +13,9 @@ from itertools import islice
 
 Tokens = tuple[int, ...]
 
-OUTPUT_TOKENS = 64
+# Short replies: the policies differ in time to first token, and passing on many
+# tokens keeps the router's computer busy without telling us anything more.
+OUTPUT_TOKENS = 16
 # Ordinary tokens in Qwen3's vocabulary (its special tokens start at 151643).
 TOKEN_IDS = range(1000, 100_000)
 
