@@ -33,6 +33,10 @@ class NoWorkersError(Exception):
 
 
 class RoutingPolicy(Protocol):
+    # For the metrics: how much of the last request the policy expected to be cached on
+    # the worker it chose. None for policies that do not know.
+    expected_cached_tokens: int | None = None
+
     def choose(
         self, request: RouteRequest, workers: Sequence[WorkerSnapshot]
     ) -> Worker:

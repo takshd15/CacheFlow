@@ -43,7 +43,7 @@ Cache-only wins on `documents` and `chat`, and loses badly here. A good policy h
 - [x] **How long does reading take?** The curve fitted to the Week 1 GPU measurements, because one constant per token did not fit (485 ms against 741 ms for the same 8,192 uncached tokens). Warning: the mock uses the same curve, so the policy gets perfect estimates here. Ticket 4.3 tests it with wrong ones.
 - [x] **When is a worker dead, and when is it back?** Dead after one failed connection or 3 failed `/metrics` reads in a row; back after one good read. Its part of the tree is cleared, because a restarted worker has an empty cache.
 - [x] **Try again on another worker?** Yes, once, and only if the client has not received anything yet. Not after a timeout: the first worker may still be busy with it.
-- [ ] **New dependency** `prometheus-client`, plus the Docker images of Prometheus and Grafana. The router's small `/metrics` page now is written by hand, but histograms by hand are easy to get wrong.
+- [x] **New dependency** `prometheus-client`, plus the Docker images of Prometheus and Grafana. The router's small `/metrics` page now is written by hand, but histograms by hand are easy to get wrong.
 
 ## Tickets (one branch each, in this order)
 
@@ -102,7 +102,7 @@ Tests: a quiet worker with the text wins; a busy one loses to a free one once wa
 
 - The router does not know about work it did not send, and only guesses how long reading takes.
 - The mock reads one prompt at a time. vLLM can mix several prompts and running answers, so real queues behave differently.
-- A restarted worker can stay without requests. On `one_app` it got none in the last 10 seconds of all 3 simulated runs (`results/simulated/week4_failover/`): its cache is empty and the others have the text, so by the formula they are always faster while their queues are short. On `unique` it got its share again. Open: leave it like this, or send it a few requests to warm up.
+- A restarted worker can stay without requests. On `one_app` it got none in the last 10 seconds of all 3 simulated runs (`results/simulated/week4_failover/`): its cache is empty and the others have the text, so by the formula they are always faster while their queues are short. On `unique` it got its share again. Decided: leave it like this. It joins in once the queues of the others get long.
 
 ## Done when
 

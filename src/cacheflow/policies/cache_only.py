@@ -44,6 +44,7 @@ class CacheOnlyPolicy(RoutingPolicy):
         worker = min(workers, key=rank).worker
         self._picks += 1
         self._last_pick[worker.id] = self._picks
+        self.expected_cached_tokens = cached.get(worker.id, 0)
         # Now, not after the reply: the same prompt right behind this one should go
         # to the same worker.
         self._tree.insert(request.prompt_token_ids, worker.id)

@@ -15,6 +15,8 @@ from cacheflow.router.config import POLICIES, load_config
 def main() -> None:
     parser = argparse.ArgumentParser(description="The CacheFlow router.")
     parser.add_argument("--config", type=Path, required=True)
+    # The router has no authentication, so by default only this computer can reach it.
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--policy", choices=POLICIES, help="instead of the config's")
     parser.add_argument(
         "--new-text-cost",
@@ -41,8 +43,7 @@ def main() -> None:
     # A reading that takes longer than max_age_s would be too old on arrival.
     poller = LoadPoller(registry, client, config.poll_every_s, config.max_age_s)
     app = create_app(registry, policy, client, poller, config.policy)
-    # Only reachable from this machine: the router has no authentication.
-    uvicorn.run(app, host="127.0.0.1", port=config.port, log_level="warning")
+    uvicorn.run(app, host=args.host, port=config.port, log_level="warning")
 
 
 if __name__ == "__main__":

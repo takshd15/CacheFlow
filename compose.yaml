@@ -1,0 +1,53 @@
+# The whole demo: docker compose up --build
+#
+#   Dashboard   http://127.0.0.1:3000
+#   Router      http://127.0.0.1:8000
+#   Prometheus  http://127.0.0.1:9090
+#
+# The workers are mocks, so everything on the dashboard is SIMULATED. Nothing here has
+# a password: ports are only opened on 127.0.0.1, so only this computer can reach them.
+
+name: cacheflow
+
+x-worker: &worker
+  image: cacheflow
+  # No automatic restart: a killed worker stays dead until you start it again.
+  command: python -m cacheflow.mock_worker --host 0.0.0.0 --port 8001
+
+services:
+  worker-0: *worker
+  worker-1: *worker
+  worker-2: *worker
+  worker-3: *worker
+
+  router:
+    image: cacheflow
+    build: .
+    command: python -m cacheflow.router --host 0.0.0.0 --config configs/docker.toml
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on: [worker-0, worker-1, worker-2, worker-3]
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    environment:
+      # Look without logging in, and no login at all: the admin password is a known one.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      # Otherwise it downloads extra plugins at every first start.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/cacheflow.json
+    volumes:
+      - ./deploy/grafana/datasource.yml:/etc/grafana/provisioning/datasources/cacheflow.yml:ro
+      - ./deploy/grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/cacheflow.yml:ro
+      - ./deploy/grafana/cacheflow.json:/etc/grafana/dashboards/cacheflow.json:ro
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus]

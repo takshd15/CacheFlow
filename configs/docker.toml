@@ -1,0 +1,52 @@
+# Router settings for docker compose: compose.yaml starts the workers. The same as
+# local.toml, except for the policy and the workers' addresses.
+
+policy = "cache_load"
+port = 8000
+
+[timeouts]
+# Starting guesses. With 2 s to connect, 1 of 160 requests sent at the same moment
+# timed out on a busy laptop although its worker was fine.
+connect_s = 5
+# Longest silence from a worker. It includes waiting in the worker's queue.
+read_s = 120
+
+[worker_metrics]
+# How often to read each worker's /metrics, and the age at which a reading is no
+# longer used. Starting guesses, not measured.
+poll_every_s = 1
+max_age_s = 3
+# After this many failed readings in a row a worker is dead: it gets no requests until a
+# reading works again. A request that cannot connect makes it dead at once.
+max_failed_readings = 3
+
+[prefix_tree]
+# The router's guess of what each worker has cached. Same values as the workers' own
+# caches in configs/mock_worker.toml, which were read from the measured vLLM server.
+block_size = 64
+max_tokens_per_worker = 165888
+
+[reading_time]
+# How long a worker needs to read a prompt, for the policy cache_load. Fitted to the
+# Week 1 GPU measurements; the same values as in configs/mock_worker.toml. So against
+# the mock workers these estimates are perfect, which they will not be on a real GPU.
+fixed_ms = 5.537
+ms_per_prompt_token = 0.0013275
+ms_per_uncached_token = 0.0359666
+ms_per_squared_token = 0.00000226444
+
+[[workers]]
+id = "w0"
+url = "http://worker-0:8001"
+
+[[workers]]
+id = "w1"
+url = "http://worker-1:8001"
+
+[[workers]]
+id = "w2"
+url = "http://worker-2:8001"
+
+[[workers]]
+id = "w3"
+url = "http://worker-3:8001"

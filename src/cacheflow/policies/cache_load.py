@@ -57,6 +57,7 @@ class CacheLoadPolicy(RoutingPolicy):
         worker = min(workers, key=rank).worker
         self._picks += 1
         self._last_pick[worker.id] = self._picks
+        self.expected_cached_tokens = cached.get(worker.id, 0)
         self._waiting[worker.id][request] = reading_ms[worker.id]
         self._tree.insert(prompt, worker.id)
         return worker

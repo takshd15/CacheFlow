@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -12,10 +13,12 @@ from typing import Annotated, Any
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel, Field, ValidationError
 from starlette.types import Receive, Scope, Send
 
 from cacheflow.load_poller import LoadPoller
+from cacheflow.metrics import Outcome, RouterMetrics
 from cacheflow.policies.base import NoWorkersError, RouteRequest, RoutingPolicy, Worker
 from cacheflow.registry import WorkerRegistry
 from cacheflow.router.config import RouterConfig
@@ -81,6 +84,8 @@ class Forward(Response):
         registry: WorkerRegistry,
         policy: RoutingPolicy,
         client: httpx.AsyncClient,
+        metrics: RouterMetrics,
+        arrived: float,
     ) -> None:
         super().__init__()  # FastAPI reads attributes that this sets
         self._body = body
@@ -88,6 +93,8 @@ class Forward(Response):
         self._registry = registry
         self._policy = policy
         self._client = client
+        self._metrics = metrics
+        self._arrived = arrived
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         # Watch for the client leaving, also while the worker is still silent.
@@ -118,6 +125,13 @@ class Forward(Response):
                 worker = self._policy.choose(self._request, others)
             except NoWorkersError:
                 break
+            self._metrics.routed(
+                worker,
+                len(self._request.prompt_token_ids),
+                self._policy.expected_cached_tokens,
+            )
+            if failed:
+                self._metrics.retried()
             failure = await self._try(worker, send)
             if failure is None:
                 return
@@ -126,6 +140,7 @@ class Forward(Response):
                 break
 
         if failure is None:
+            self._metrics.no_worker()
             body = error_body(503, "ServiceUnavailable", "no worker is available")
             await JSONResponse(body, 503)(scope, receive, send)
             return
@@ -138,6 +153,7 @@ class Forward(Response):
         started = False  # has the client received anything?
         streaming = False
         failure: Failure | None = None
+        outcome: Outcome = "left"  # unless we get to know better
         with self._registry.track(worker):
             try:
                 async with self._client.stream(
@@ -166,6 +182,8 @@ class Forward(Response):
                         self._policy.reading_done(self._request, worker)
                         if not started:
                             started = True
+                            waited = time.monotonic() - self._arrived
+                            self._metrics.first_token(worker, waited)
                             await send(start)
                         await send(
                             {
@@ -177,7 +195,9 @@ class Forward(Response):
                     if not started:  # an empty reply
                         started = True
                         await send(start)
+                    outcome = "failed" if reply.status_code >= 500 else "ok"
             except httpx.TransportError as exc:
+                outcome = "failed"
                 # The exception type only: never log anything from the request.
                 log.warning("worker %s: %s", worker.id, type(exc).__name__)
                 if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout):
@@ -196,6 +216,7 @@ class Forward(Response):
             finally:
                 # Also when it failed or the client left before the first token.
                 self._policy.reading_done(self._request, worker)
+                self._metrics.ended(worker, outcome)
 
         # The count is down before the client sees the end of the reply.
         if failure is not None and not started:
@@ -209,25 +230,6 @@ class Forward(Response):
         )
         await send({"type": "http.response.body", "body": end, "more_body": False})
         return None
-
-
-def render_metrics(registry: WorkerRegistry) -> str:
-    """Only what is needed to check the counts. The rest is Week 4."""
-    in_flight = {w.id: registry.in_flight(w) for w in registry.workers}
-    alive = {w.id: int(registry.is_alive(w)) for w in registry.workers}
-    # Workers without a recent reading are left out instead of shown as 0.
-    loads = {w.id: registry.reported_load(w) for w in registry.workers}
-    metrics = {
-        "cacheflow_in_flight_requests": in_flight,
-        "cacheflow_worker_alive": alive,
-        "cacheflow_worker_running": {i: x.running for i, x in loads.items() if x},
-        "cacheflow_worker_waiting": {i: x.waiting for i, x in loads.items() if x},
-    }
-    lines = []
-    for name, values in metrics.items():
-        lines.append(f"# TYPE {name} gauge")
-        lines += [f'{name}{{worker="{i}"}} {value}' for i, value in values.items()]
-    return "\n".join(lines) + "\n"
 
 
 def create_app(
@@ -248,9 +250,11 @@ def create_app(
                     await polling
 
     app = FastAPI(title="CacheFlow router", lifespan=lifespan)
+    router_metrics = RouterMetrics(registry)
 
     @app.post("/v1/completions", response_model=None)
     async def completions(http: Request) -> Response:
+        arrived = time.monotonic()
         body = await http.body()
         try:
             request = CompletionRequest.model_validate_json(body)
@@ -261,7 +265,7 @@ def create_app(
             message = f"{field}: {first['msg']}"
             return JSONResponse(error_body(400, "BadRequestError", message), 400)
         route = RouteRequest(prompt_token_ids=request.prompt)
-        return Forward(body, route, registry, policy, client)
+        return Forward(body, route, registry, policy, client, router_metrics, arrived)
 
     @app.get("/health")
     async def health() -> PlainTextResponse:
@@ -274,7 +278,7 @@ def create_app(
         return {"version": name, "policy": policy_name}
 
     @app.get("/metrics")
-    async def metrics() -> PlainTextResponse:
-        return PlainTextResponse(render_metrics(registry))
+    async def metrics() -> Response:
+        return Response(router_metrics.render(), media_type=CONTENT_TYPE_LATEST)
 
     return app

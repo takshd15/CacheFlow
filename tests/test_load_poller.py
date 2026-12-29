@@ -8,9 +8,9 @@ import httpx
 import pytest
 
 from cacheflow.load_poller import LoadPoller, read_metric
+from cacheflow.metrics import RouterMetrics
 from cacheflow.policies.base import Worker
 from cacheflow.registry import WorkerLoad, WorkerRegistry
-from cacheflow.router.app import render_metrics
 
 ROOT = Path(__file__).resolve().parents[1]
 W0 = Worker(id="w0", url="http://worker-0")
@@ -133,12 +133,12 @@ def test_a_hanging_worker_does_not_hold_up_the_others() -> None:
 def test_router_metrics_leave_out_workers_without_a_reading() -> None:
     registry, poller, _ = setup(good)
     asyncio.run(poller.poll(W1))
-    text = render_metrics(registry)
+    text = RouterMetrics(registry).render().decode()
     assert 'cacheflow_in_flight_requests{worker="w0"} 0' in text
     assert 'cacheflow_worker_waiting{worker="w1"} 5' in text
     assert 'cacheflow_worker_waiting{worker="w0"}' not in text
     registry.connection_failed(W0)
-    text = render_metrics(registry)
+    text = RouterMetrics(registry).render().decode()
     assert 'cacheflow_worker_alive{worker="w0"} 0' in text
     assert 'cacheflow_worker_alive{worker="w1"} 1' in text
     assert 'cacheflow_in_flight_requests{worker="w0"} 0' in text

@@ -98,7 +98,7 @@ CacheFlow/
   README.md
   AGENTS.md
   pyproject.toml
-  configs/              # local.toml, gpu.toml, mock worker timings
+  configs/              # local.toml, docker.toml, gpu.toml, mock worker timings
   src/cacheflow/
     router/app.py
     policies/           # base.py, round_robin.py, least_load.py, prefix_hash.py, cache_load.py
@@ -111,7 +111,9 @@ CacheFlow/
   results/
     simulated/          # mock worker results
     measured/           # real GPU results
-  deploy/               # docker-compose.yml, prometheus.yml, grafana/
+  compose.yaml          # the whole demo with one command
+  Dockerfile            # one image for the router and the mock workers
+  deploy/               # prometheus.yml, grafana/
   tests/
   docs/                 # architecture.md, tools.md, research_notes.md
 ```

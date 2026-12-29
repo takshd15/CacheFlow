@@ -110,6 +110,14 @@ class Call:
         # Not from the snapshot, which leaves out dead workers.
         return sum(map(self.registry.in_flight, self.registry.workers))
 
+    async def metrics(self) -> dict[str, float]:
+        """The router's own /metrics page, as {'name{labels}': value}."""
+        transport = httpx.ASGITransport(self._app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://r") as http:
+            page = (await http.get("/metrics")).text
+        lines = [x.rsplit(" ", 1) for x in page.splitlines() if not x.startswith("#")]
+        return {name: float(value) for name, value in lines}
+
 
 async def settle() -> None:
     """Let every task run until it waits for something."""
@@ -303,6 +311,53 @@ def test_dead_workers_get_no_more_requests() -> None:
     asyncio.run(go())
 
 
+def test_metrics_count_how_every_try_ended() -> None:
+    async def go() -> None:
+        broken = httpx.ReadError("x")
+        call = Call(Pool(broken, Stream(b"good")), workers=2, policy=cache_load())
+        await call.run()
+        seen = await call.metrics()
+        assert seen['cacheflow_tries_total{outcome="failed",worker="w0"}'] == 1
+        assert seen['cacheflow_tries_total{outcome="ok",worker="w1"}'] == 1
+        assert seen['cacheflow_tries_total{outcome="failed",worker="w1"}'] == 0
+        assert seen["cacheflow_retries_total"] == 1
+        # Only for the worker that answered.
+        assert seen['cacheflow_ttft_seconds_count{worker="w0"}'] == 0
+        assert seen['cacheflow_ttft_seconds_count{worker="w1"}'] == 1
+
+        stream = Stream(b"data: a\n\n", asyncio.Event())
+        call = Call(replies(stream))
+        task = asyncio.create_task(call.run())
+        await settle()
+        call.leave.set()
+        await task
+        seen = await call.metrics()
+        assert seen['cacheflow_tries_total{outcome="left",worker="w0"}'] == 1
+
+        call = Call(Pool(), workers=0)
+        await call.run()
+        assert (await call.metrics())["cacheflow_no_worker_total"] == 1
+
+    asyncio.run(go())
+
+
+def test_metrics_show_what_the_policy_expected_to_be_cached() -> None:
+    async def go() -> None:
+        body = json.dumps({"prompt": [7] * 100}).encode()
+        call = Call(Pool(Stream(b"x")), policy=cache_load())
+        await call.run(body)
+        await call.run(body)  # now its first block of 64 tokens should be cached
+        seen = await call.metrics()
+        assert seen['cacheflow_routed_prompt_tokens_total{worker="w0"}'] == 200
+        assert seen['cacheflow_expected_cached_tokens_total{worker="w0"}'] == 64
+
+        call = Call(Pool(Stream(b"x")))  # round-robin does not know
+        await call.run(body)
+        assert not [name for name in await call.metrics() if "expected" in name]
+
+    asyncio.run(go())
+
+
 def test_client_leaving_before_the_worker_answers_frees_the_count() -> None:
     async def go() -> None:
         async def handler(_: httpx.Request) -> httpx.Response:
@@ -424,6 +479,14 @@ def test_local_config_has_four_workers_and_a_policy() -> None:
     assert len(WorkerRegistry(config.workers).snapshot()) == 4
     assert isinstance(config.make_policy(), RoundRobinPolicy)
     assert make_client(config).timeout == httpx.Timeout(120, connect=5)
+
+
+def test_docker_config_differs_only_in_policy_and_addresses() -> None:
+    local = load_config(ROOT / "configs/local.toml")
+    docker = load_config(ROOT / "configs/docker.toml")
+    assert docker.policy == "cache_load"
+    assert [w.id for w in docker.workers] == [w.id for w in local.workers]
+    assert replace(docker, policy=local.policy, workers=local.workers) == local
 
 
 def test_cache_only_policy_uses_the_config() -> None:
