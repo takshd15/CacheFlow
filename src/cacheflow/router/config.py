@@ -21,6 +21,8 @@ class RouterConfig:
     port: int
     connect_s: float
     read_s: float
+    poll_every_s: float
+    max_age_s: float
     workers: tuple[Worker, ...]
 
     def __post_init__(self) -> None:
@@ -40,4 +42,5 @@ def load_config(path: Path) -> RouterConfig:
         port=data["port"],
         workers=tuple(Worker(**worker) for worker in data["workers"]),
         **data["timeouts"],
+        **data["worker_metrics"],
     )

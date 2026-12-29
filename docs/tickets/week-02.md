@@ -47,7 +47,7 @@ Everything measured this week is **simulated**. It shows that the code works, no
 
 **Done when:** tests cover each case above, and a streamed request works through the router to a mock worker.
 
-### 2.3 Registry reads worker load
+### 2.3 Registry reads worker load (built, waiting for review)
 
 - Polls each worker's `/metrics` in the background and keeps the last values with the time they were read.
 - A slow or dead worker does not delay routing or the other polls.

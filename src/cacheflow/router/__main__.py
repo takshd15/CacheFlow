@@ -5,6 +5,7 @@ from pathlib import Path
 
 import uvicorn
 
+from cacheflow.load_poller import LoadPoller
 from cacheflow.registry import WorkerRegistry
 from cacheflow.router.app import create_app, make_client
 from cacheflow.router.config import load_config
@@ -14,9 +15,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="The CacheFlow router.")
     parser.add_argument("--config", type=Path, required=True)
     config = load_config(parser.parse_args().config)
-    app = create_app(
-        WorkerRegistry(config.workers), config.make_policy(), make_client(config)
-    )
+    registry = WorkerRegistry(config.workers, config.max_age_s)
+    client = make_client(config)
+    # A reading that takes longer than max_age_s would be too old on arrival.
+    poller = LoadPoller(registry, client, config.poll_every_s, config.max_age_s)
+    app = create_app(registry, config.make_policy(), client, poller)
     # Only reachable from this machine: the router has no authentication.
     uvicorn.run(app, host="127.0.0.1", port=config.port, log_level="warning")
 

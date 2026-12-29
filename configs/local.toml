@@ -11,6 +11,12 @@ connect_s = 5
 # Longest silence from a worker. It includes waiting in the worker's queue.
 read_s = 120
 
+[worker_metrics]
+# How often to read each worker's /metrics, and the age at which a reading is no
+# longer used. Starting guesses, not measured.
+poll_every_s = 1
+max_age_s = 3
+
 [[workers]]
 id = "w0"
 url = "http://127.0.0.1:8001"

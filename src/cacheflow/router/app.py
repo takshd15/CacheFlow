@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from importlib.metadata import version as package_version
 from typing import Annotated, Any
 
@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 from starlette.types import Receive, Scope, Send
 
+from cacheflow.load_poller import LoadPoller
 from cacheflow.policies.base import NoWorkersError, RouteRequest, RoutingPolicy
 from cacheflow.registry import WorkerRegistry
 from cacheflow.router.config import RouterConfig
@@ -160,13 +161,38 @@ class Forward(Response):
         await send({"type": "http.response.body", "body": end, "more_body": False})
 
 
+def render_metrics(registry: WorkerRegistry) -> str:
+    """Only what is needed to check the counts. The rest is Week 4."""
+    in_flight = {s.worker.id: s.in_flight for s in registry.snapshot()}
+    # Workers without a recent reading are left out instead of shown as 0.
+    loads = {w.id: registry.reported_load(w) for w in registry.workers}
+    metrics = {
+        "cacheflow_in_flight_requests": in_flight,
+        "cacheflow_worker_running": {i: x.running for i, x in loads.items() if x},
+        "cacheflow_worker_waiting": {i: x.waiting for i, x in loads.items() if x},
+    }
+    lines = []
+    for name, values in metrics.items():
+        lines.append(f"# TYPE {name} gauge")
+        lines += [f'{name}{{worker="{i}"}} {value}' for i, value in values.items()]
+    return "\n".join(lines) + "\n"
+
+
 def create_app(
-    registry: WorkerRegistry, policy: RoutingPolicy, client: httpx.AsyncClient
+    registry: WorkerRegistry,
+    policy: RoutingPolicy,
+    client: httpx.AsyncClient,
+    poller: LoadPoller | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with client:
+            polling = asyncio.create_task(poller.run()) if poller else None
             yield
+            if polling is not None:
+                polling.cancel()
+                with suppress(asyncio.CancelledError):
+                    await polling
 
     app = FastAPI(title="CacheFlow router", lifespan=lifespan)
 
@@ -194,12 +220,6 @@ def create_app(
 
     @app.get("/metrics")
     async def metrics() -> PlainTextResponse:
-        # Only what is needed to check the counts. The rest is Week 4.
-        lines = ["# TYPE cacheflow_in_flight_requests gauge"]
-        lines += [
-            f'cacheflow_in_flight_requests{{worker="{s.worker.id}"}} {s.in_flight}'
-            for s in registry.snapshot()
-        ]
-        return PlainTextResponse("\n".join(lines) + "\n")
+        return PlainTextResponse(render_metrics(registry))
 
     return app
