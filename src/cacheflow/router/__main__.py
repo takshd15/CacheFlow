@@ -30,11 +30,16 @@ def main() -> None:
         config = replace(config, policy=args.policy)
     reading_time = config.reading_time.with_new_text_cost(args.new_text_cost)
     config = replace(config, reading_time=reading_time)
-    registry = WorkerRegistry(config.workers, config.max_age_s)
+    policy = config.make_policy()
+    registry = WorkerRegistry(
+        config.workers,
+        config.max_age_s,
+        max_failed_readings=config.max_failed_readings,
+        on_back=policy.forget,
+    )
     client = make_client(config)
     # A reading that takes longer than max_age_s would be too old on arrival.
     poller = LoadPoller(registry, client, config.poll_every_s, config.max_age_s)
-    policy = config.make_policy()
     app = create_app(registry, policy, client, poller, config.policy)
     # Only reachable from this machine: the router has no authentication.
     uvicorn.run(app, host="127.0.0.1", port=config.port, log_level="warning")

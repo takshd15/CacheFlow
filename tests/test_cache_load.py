@@ -115,6 +115,14 @@ def test_idle_workers_take_turns_with_new_prompts() -> None:
     assert picked == ["w0", "w1", "w2"] * 2
 
 
+def test_forgets_what_a_restarted_worker_had_cached() -> None:
+    policy = new_policy("w1")
+    keep_busy(policy, "w1", 1)
+    policy.forget(Worker("w1", "http://w1"))
+    assert policy.waiting_ms("w1") == 10  # its requests end by themselves
+    assert send(policy, QUESTION, "w0", "w1")[1].id == "w0"
+
+
 def test_only_picks_from_the_workers_it_is_given() -> None:
     assert send(new_policy("w0"), QUESTION, "w1", "w2")[1].id == "w1"
 

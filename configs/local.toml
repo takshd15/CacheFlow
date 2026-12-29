@@ -16,6 +16,9 @@ read_s = 120
 # longer used. Starting guesses, not measured.
 poll_every_s = 1
 max_age_s = 3
+# After this many failed readings in a row a worker is dead: it gets no requests until a
+# reading works again. A request that cannot connect makes it dead at once.
+max_failed_readings = 3
 
 [prefix_tree]
 # The router's guess of what each worker has cached. Same values as the workers' own

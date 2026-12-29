@@ -107,7 +107,8 @@ class Call:
 
     @property
     def in_flight(self) -> int:
-        return sum(s.in_flight for s in self.registry.snapshot())
+        # Not from the snapshot, which leaves out dead workers.
+        return sum(map(self.registry.in_flight, self.registry.workers))
 
 
 async def settle() -> None:
@@ -208,6 +209,96 @@ def test_failure_during_the_reply_never_looks_complete(
         assert json.loads(events[1].removeprefix("data: "))["error"]["code"] == code
         assert len(events) == 2  # no [DONE]
         assert call.in_flight == 0
+
+    asyncio.run(go())
+
+
+class Pool:
+    """Fake workers with a reply or an error each. Remembers who was asked."""
+
+    def __init__(self, *replies: Stream | Exception) -> None:
+        self._replies = replies
+        self.asked: list[str] = []
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        number = int(request.url.host.removeprefix("worker-"))
+        self.asked.append(f"w{number}")
+        reply = self._replies[number]
+        if isinstance(reply, Exception):
+            raise reply
+        return httpx.Response(200, headers=SSE, stream=reply)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        httpx.ConnectError("x"),
+        httpx.ReadError("x"),
+        # The worker's 200 has arrived, but no token yet.
+        Stream(httpx.RemoteProtocolError("x")),
+    ],
+)
+def test_another_worker_helps_if_nothing_was_received(
+    broken: Stream | Exception,
+) -> None:
+    async def go() -> None:
+        pool, policy = Pool(broken, Stream(b"good")), cache_load()
+        call = Call(pool, workers=2, policy=policy)
+        await call.run()
+        assert pool.asked == ["w0", "w1"]
+        assert (call.status, call.body, call.complete) == (200, b"good", True)
+        assert call.headers["x-cacheflow-worker"] == "w1"
+        assert call.in_flight == 0
+        assert (policy.waiting_ms("w0"), policy.waiting_ms("w1")) == (0, 0)
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        Stream(b"data: a\n\n", httpx.ReadError("x")),  # part of it was received
+        httpx.ReadTimeout("x"),  # the worker may still be busy with it
+        httpx.ConnectTimeout("x"),
+    ],
+)
+def test_no_second_try_when_it_is_not_safe(broken: Stream | Exception) -> None:
+    async def go() -> None:
+        pool = Pool(broken, Stream(b"good"))
+        call = Call(pool, workers=2)
+        await call.run()
+        assert pool.asked == ["w0"]
+        assert b"good" not in call.body
+
+    asyncio.run(go())
+
+
+def test_tries_only_one_other_worker() -> None:
+    async def go() -> None:
+        pool = Pool(*[httpx.ReadError("x")] * 3)
+        call = Call(pool, workers=3)
+        await call.run()
+        assert len(set(pool.asked)) == len(pool.asked) == 2
+        assert (call.status, call.headers["x-cacheflow-worker"]) == (502, pool.asked[1])
+
+    asyncio.run(go())
+
+
+def test_dead_workers_get_no_more_requests() -> None:
+    async def go() -> None:
+        refused = httpx.ConnectError("x")
+        pool = Pool(refused, Stream(b"good"))
+        call = Call(pool, workers=2)
+        for _ in range(4):
+            await call.run()
+            assert call.status == 200
+        assert pool.asked == ["w0", "w1", "w1", "w1", "w1"]
+
+        call = Call(Pool(refused, refused), workers=2)
+        await call.run()
+        assert call.status == 502
+        await call.run()
+        assert call.status == 503  # nobody left
 
     asyncio.run(go())
 

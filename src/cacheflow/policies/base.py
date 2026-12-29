@@ -48,3 +48,9 @@ class RoutingPolicy(Protocol):
 
         Can be called more than once. Policies that do not care can leave it out.
         """
+
+    def forget(self, worker: Worker) -> None:
+        """The worker was dead and is back, so its cache is probably empty.
+
+        Policies that do not remember what is cached can leave it out.
+        """

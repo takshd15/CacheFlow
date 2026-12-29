@@ -72,6 +72,7 @@ class LoadPoller:
                 read_at=asked_at,
             )
         except (httpx.HTTPError, TimeoutError, ValueError, OverflowError):
+            self._registry.reading_failed(worker)
             return False
         self._registry.record_load(worker, load)
         return True

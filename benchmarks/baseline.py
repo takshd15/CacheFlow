@@ -46,8 +46,11 @@ def full_rate(workload: str, workers: int) -> float:
 @contextmanager
 def servers(
     config: RouterConfig, policy: str, new_text_cost: float = 1
-) -> Iterator[None]:
-    """Fresh workers, so with empty caches, and a fresh router."""
+) -> Iterator[list[subprocess.Popen[bytes]]]:
+    """Fresh workers, so with empty caches, and a fresh router.
+
+    Gives the processes, workers first. Whatever is in the list is stopped at the end.
+    """
     ports = [worker.url.rsplit(":", 1)[1] for worker in config.workers]
     commands = [["cacheflow.mock_worker", "--port", port] for port in ports]
     urls = [worker.url for worker in config.workers]
@@ -70,7 +73,7 @@ def servers(
             ):
                 raise SystemExit("a worker or the router did not start")
             time.sleep(0.2)
-        yield
+        yield started
     finally:
         for process in started:
             process.terminate()

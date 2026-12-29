@@ -93,6 +93,24 @@ def test_failed_reading_keeps_the_last_good_one(bad: Handler) -> None:
     asyncio.run(go())
 
 
+def test_failed_readings_make_it_dead_and_a_good_one_brings_it_back() -> None:
+    async def go() -> None:
+        handlers = [refused, server_error, other_page, good]
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return await handlers.pop(0)(request)
+
+        registry, poller, clock = setup(handler)
+        alive = []
+        for _ in range(4):
+            clock.now += 1
+            await poller.poll(W0)
+            alive.append(registry.is_alive(W0))
+        assert alive == [True, True, False, True]
+
+    asyncio.run(go())
+
+
 def test_a_hanging_worker_does_not_hold_up_the_others() -> None:
     async def go() -> None:
         async def handler(request: httpx.Request) -> httpx.Response:
@@ -119,6 +137,11 @@ def test_router_metrics_leave_out_workers_without_a_reading() -> None:
     assert 'cacheflow_in_flight_requests{worker="w0"} 0' in text
     assert 'cacheflow_worker_waiting{worker="w1"} 5' in text
     assert 'cacheflow_worker_waiting{worker="w0"}' not in text
+    registry.connection_failed(W0)
+    text = render_metrics(registry)
+    assert 'cacheflow_worker_alive{worker="w0"} 0' in text
+    assert 'cacheflow_worker_alive{worker="w1"} 1' in text
+    assert 'cacheflow_in_flight_requests{worker="w0"} 0' in text
 
 
 def test_reads_a_real_vllm_page_and_adds_up_engines() -> None:

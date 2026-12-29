@@ -41,8 +41,8 @@ Cache-only wins on `documents` and `chat`, and loses badly here. A good policy h
 
 - [x] **How long is the queue on a worker?** The router adds up the estimated reading time of its own requests that have not produced a first token yet. That is always up to date. `/metrics` is up to a second old, and counts requests, not work.
 - [x] **How long does reading take?** The curve fitted to the Week 1 GPU measurements, because one constant per token did not fit (485 ms against 741 ms for the same 8,192 uncached tokens). Warning: the mock uses the same curve, so the policy gets perfect estimates here. Ticket 4.3 tests it with wrong ones.
-- [ ] **When is a worker dead, and when is it back?** Suggestion: dead after one failed connection or 3 failed `/metrics` reads in a row; back after one good read. Its part of the tree is cleared, because a restarted worker has an empty cache.
-- [ ] **Try again on another worker?** Suggestion: yes, once, and only if the client has not received anything yet. Not after a timeout: the first worker may still be busy with it.
+- [x] **When is a worker dead, and when is it back?** Dead after one failed connection or 3 failed `/metrics` reads in a row; back after one good read. Its part of the tree is cleared, because a restarted worker has an empty cache.
+- [x] **Try again on another worker?** Yes, once, and only if the client has not received anything yet. Not after a timeout: the first worker may still be busy with it.
 - [ ] **New dependency** `prometheus-client`, plus the Docker images of Prometheus and Grafana. The router's small `/metrics` page now is written by hand, but histograms by hand are easy to get wrong.
 
 ## Tickets (one branch each, in this order)

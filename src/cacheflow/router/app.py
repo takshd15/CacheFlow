@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from importlib.metadata import version as package_version
 from typing import Annotated, Any
 
@@ -15,11 +16,12 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.types import Receive, Scope, Send
 
 from cacheflow.load_poller import LoadPoller
-from cacheflow.policies.base import NoWorkersError, RouteRequest, RoutingPolicy
+from cacheflow.policies.base import NoWorkersError, RouteRequest, RoutingPolicy, Worker
 from cacheflow.registry import WorkerRegistry
 from cacheflow.router.config import RouterConfig
 
 WORKER_HEADER = "x-cacheflow-worker"
+MAX_TRIES = 2  # the first worker and one other
 log = logging.getLogger(__name__)
 
 
@@ -54,8 +56,19 @@ def error_body(status: int, kind: str, message: str) -> dict[str, Any]:
     return {"error": {"message": message, "type": kind, "param": None, "code": status}}
 
 
+@dataclass(frozen=True)
+class Failure:
+    """A try that failed before the client received anything."""
+
+    body: dict[str, Any]
+    try_another: bool
+
+
 class Forward(Response):
     """Sends one request to a worker and passes the reply on as it arrives.
+
+    If the connection fails before the first piece of the reply, it tries one other
+    worker. The client does not notice, apart from the time it takes.
 
     Everything happens inside __call__, so the in-flight count goes up and down in
     one `with` block and cannot leak, whichever way the request ends.
@@ -95,17 +108,36 @@ class Forward(Response):
             pass
 
     async def _forward(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            # No await between choosing and counting: no other request can get in
-            # between and see the old count.
-            worker = self._policy.choose(self._request, self._registry.snapshot())
-        except NoWorkersError:
+        failed: list[Worker] = []
+        failure: Failure | None = None
+        while len(failed) < MAX_TRIES:
+            others = [s for s in self._registry.snapshot() if s.worker not in failed]
+            try:
+                # Nothing waits between choosing and counting (the first thing in
+                # _try), so no other request can get in between and see the old count.
+                worker = self._policy.choose(self._request, others)
+            except NoWorkersError:
+                break
+            failure = await self._try(worker, send)
+            if failure is None:
+                return
+            failed.append(worker)
+            if not failure.try_another:
+                break
+
+        if failure is None:
             body = error_body(503, "ServiceUnavailable", "no worker is available")
             await JSONResponse(body, 503)(scope, receive, send)
             return
+        status = failure.body["error"]["code"]
+        headers = {WORKER_HEADER: failed[-1].id}
+        await JSONResponse(failure.body, status, headers)(scope, receive, send)
 
-        streaming: bool | None = None  # None until the reply has started
-        failure: dict[str, Any] | None = None
+    async def _try(self, worker: Worker, send: Send) -> Failure | None:
+        """Send it to one worker. A Failure means the client has received nothing."""
+        started = False  # has the client received anything?
+        streaming = False
+        failure: Failure | None = None
         with self._registry.track(worker):
             try:
                 async with self._client.stream(
@@ -118,20 +150,23 @@ class Forward(Response):
                     },
                 ) as reply:
                     kind = reply.headers.get("content-type", "application/json")
-                    await send(
-                        {
-                            "type": "http.response.start",
-                            "status": reply.status_code,
-                            "headers": [
-                                (b"content-type", kind.encode()),
-                                (WORKER_HEADER.encode(), worker.id.encode()),
-                            ],
-                        }
-                    )
                     streaming = kind.startswith("text/event-stream")
+                    start = {
+                        "type": "http.response.start",
+                        "status": reply.status_code,
+                        "headers": [
+                            (b"content-type", kind.encode()),
+                            (WORKER_HEADER.encode(), worker.id.encode()),
+                        ],
+                    }
+                    # A worker can send its status long before the first token. Keep it
+                    # until then: once the client has it, another worker cannot help.
                     async for chunk in reply.aiter_raw():
                         # Only the first call counts: that was the first token.
                         self._policy.reading_done(self._request, worker)
+                        if not started:
+                            started = True
+                            await send(start)
                         await send(
                             {
                                 "type": "http.response.body",
@@ -139,42 +174,52 @@ class Forward(Response):
                                 "more_body": True,
                             }
                         )
+                    if not started:  # an empty reply
+                        started = True
+                        await send(start)
             except httpx.TransportError as exc:
                 # The exception type only: never log anything from the request.
                 log.warning("worker %s: %s", worker.id, type(exc).__name__)
-                if streaming is False:
+                if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout):
+                    self._registry.connection_failed(worker)
+                if started and not streaming:
                     raise  # breaks the connection: half a JSON reply is no reply
                 if isinstance(exc, httpx.TimeoutException):
                     message = f"worker {worker.id} did not answer in time"
-                    failure = error_body(504, "GatewayTimeout", message)
+                    body = error_body(504, "GatewayTimeout", message)
+                    # It may still be busy with it, and a second one would be too.
+                    failure = Failure(body, try_another=False)
                 else:
                     message = f"lost or no connection to worker {worker.id}"
-                    failure = error_body(502, "BadGateway", message)
+                    body = error_body(502, "BadGateway", message)
+                    failure = Failure(body, try_another=True)
             finally:
                 # Also when it failed or the client left before the first token.
                 self._policy.reading_done(self._request, worker)
 
         # The count is down before the client sees the end of the reply.
-        if failure is not None and streaming is None:
-            status = failure["error"]["code"]
-            headers = {WORKER_HEADER: worker.id}
-            await JSONResponse(failure, status, headers)(scope, receive, send)
-            return
+        if failure is not None and not started:
+            return failure
         # Too late for an error status. An error event and no [DONE], so that a
         # broken reply never looks complete.
         end = (
-            b"" if failure is None else f"\n\ndata: {json.dumps(failure)}\n\n".encode()
+            b""
+            if failure is None
+            else f"\n\ndata: {json.dumps(failure.body)}\n\n".encode()
         )
         await send({"type": "http.response.body", "body": end, "more_body": False})
+        return None
 
 
 def render_metrics(registry: WorkerRegistry) -> str:
     """Only what is needed to check the counts. The rest is Week 4."""
-    in_flight = {s.worker.id: s.in_flight for s in registry.snapshot()}
+    in_flight = {w.id: registry.in_flight(w) for w in registry.workers}
+    alive = {w.id: int(registry.is_alive(w)) for w in registry.workers}
     # Workers without a recent reading are left out instead of shown as 0.
     loads = {w.id: registry.reported_load(w) for w in registry.workers}
     metrics = {
         "cacheflow_in_flight_requests": in_flight,
+        "cacheflow_worker_alive": alive,
         "cacheflow_worker_running": {i: x.running for i, x in loads.items() if x},
         "cacheflow_worker_waiting": {i: x.waiting for i, x in loads.items() if x},
     }

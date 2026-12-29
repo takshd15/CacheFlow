@@ -48,3 +48,6 @@ class CacheOnlyPolicy(RoutingPolicy):
         # to the same worker.
         self._tree.insert(request.prompt_token_ids, worker.id)
         return worker
+
+    def forget(self, worker: Worker) -> None:
+        self._tree.clear(worker.id)

@@ -64,6 +64,10 @@ class CacheLoadPolicy(RoutingPolicy):
     def reading_done(self, request: RouteRequest, worker: Worker) -> None:
         self._waiting[worker.id].pop(request, None)
 
+    def forget(self, worker: Worker) -> None:
+        # Not the waiting work: every request takes its own away when it ends.
+        self._tree.clear(worker.id)
+
     def waiting_ms(self, worker_id: str) -> float:
         """Estimated time to read everything that this worker has not read yet.
 

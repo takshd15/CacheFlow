@@ -22,6 +22,7 @@ class RouterConfig:
     read_s: float
     poll_every_s: float
     max_age_s: float
+    max_failed_readings: int
     block_size: int
     max_tokens_per_worker: int
     reading_time: ReadingTime

@@ -51,7 +51,7 @@ Each worker keeps its own KV cache on its GPU. The router never holds GPU memory
 6. Forward the request and stream tokens back as they arrive. Record TTFT when the first token comes through.
 7. On finish, error, timeout or client disconnect, always decrease the in-flight count and record metrics.
 
-If no worker is healthy, return HTTP 503. Retry on another worker only if no tokens have been sent to the client yet.
+If no worker is healthy, return HTTP 503. Retry once, on another worker, only if the connection failed and nothing has been sent to the client yet; never after a timeout. The worker's status line is held back until its first token, because after that a retry is no longer possible.
 
 ## 5. Routing policies (built in this order)
 
