@@ -102,6 +102,7 @@ Tests: a quiet worker with the text wins; a busy one loses to a free one once wa
 
 - The router does not know about work it did not send, and only guesses how long reading takes.
 - The mock reads one prompt at a time. vLLM can mix several prompts and running answers, so real queues behave differently.
+- A restarted worker can stay without requests. On `one_app` it got none in the last 10 seconds of all 3 simulated runs (`results/simulated/week4_failover/`): its cache is empty and the others have the text, so by the formula they are always faster while their queues are short. On `unique` it got its share again. Open: leave it like this, or send it a few requests to warm up.
 
 ## Done when
 
