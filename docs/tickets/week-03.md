@@ -100,6 +100,16 @@ Tests: longest match wins, even if that worker is busy; ties follow the rule; a 
 - `baseline.py` can run chosen policies, workloads and loads; `summary.py` also shows the mean TTFT and how requests were split over the workers.
 - Time `choose` with an 8,192-token prompt and a full tree. The router handles every request in one thread, so a slow `choose` delays them all.
 - 54 runs, about 40 minutes: round-robin, least load and cache-only, 3 seeds each; `documents` at all three loads, the other workloads at the busy load. The two old policies run again, so that everything comes from one version of the code.
+- The commands. Commit the code first: the summary refuses results from different versions. A stopped run continues where it left off.
+
+  ```bash
+  OUT=results/simulated/week3_cache_only
+  POLICIES="round_robin least_load cache_only"
+  uv run python benchmarks/baseline.py --out $OUT --policies $POLICIES --workloads documents
+  uv run python benchmarks/baseline.py --out $OUT --policies $POLICIES --workloads shared_prefix chat unique --loads busy
+  uv run python benchmarks/summary.py $OUT
+  ```
+
 - **Before running,** Taksh writes down: where will cache-only win, where will it lose, and which worker gets too much?
 
 **Done when:** the results, a chart titled "simulated" and a few lines of notes are in the repo.

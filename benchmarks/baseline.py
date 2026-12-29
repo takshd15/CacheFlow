@@ -1,6 +1,8 @@
-"""Run the Week 2 baseline (plan: docs/tickets/week-02.md, 2.5). SIMULATED results.
+"""Compare policies on the same traffic. The results are SIMULATED.
 
     uv run python benchmarks/baseline.py
+
+Without options this is the Week 2 baseline. The plans are in docs/tickets/.
 
 Starts fresh mock workers and a fresh router for every run. Runs that already have
 a file are skipped, so it can be stopped with Ctrl+C and started again.
@@ -22,14 +24,14 @@ from run import git_commit, make_client, save, summarize
 from workloads import WORKLOADS, plan
 
 from cacheflow.mock_worker.engine import load_config as load_mock_config
-from cacheflow.router.config import RouterConfig, load_config
+from cacheflow.router.config import POLICIES, RouterConfig, load_config
 
 ROUTER_CONFIG = Path("configs/local.toml")
 MOCK_CONFIG = Path("configs/mock_worker.toml")
 LOADS = {"light": 0.4, "busy": 0.8, "overloaded": 1.2}
-POLICIES = ("round_robin", "least_load")
 SEEDS = (42, 43, 44)
 DIRECT = "direct"  # the control: straight to the workers, without the router
+WEEK_2 = ("round_robin", "least_load", DIRECT)
 
 
 def full_rate(workload: str, workers: int) -> float:
@@ -104,13 +106,21 @@ async def send_all(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the simulated Week 2 baseline.")
+    parser = argparse.ArgumentParser(description="Compare policies, simulated.")
     parser.add_argument(
         "--out", type=Path, default=Path("results/simulated/week2_baseline")
     )
     parser.add_argument("--seconds", type=float, default=45, help="length of a run")
     parser.add_argument("--warmup", type=float, default=15, help="part of --seconds")
     parser.add_argument("--workloads", nargs="+", choices=WORKLOADS, default=WORKLOADS)
+    parser.add_argument("--loads", nargs="+", choices=LOADS, default=LOADS)
+    parser.add_argument(
+        "--policies",
+        nargs="+",
+        choices=(*POLICIES, DIRECT),
+        default=WEEK_2,
+        help=f"{DIRECT} only runs with the workload unique",
+    )
     parser.add_argument("--runs", type=int, choices=(1, 2, 3), default=len(SEEDS))
     args = parser.parse_args()
     if not 0 <= args.warmup < args.seconds:
@@ -122,8 +132,9 @@ def main() -> None:
         (run_number, workload, load, policy)
         for run_number in range(1, args.runs + 1)
         for workload in args.workloads
-        for load in LOADS
-        for policy in (*POLICIES, *([DIRECT] if workload == "unique" else []))
+        for load in args.loads
+        for policy in args.policies
+        if policy != DIRECT or workload == "unique"
     ]
     for number, (run_number, workload, load, policy) in enumerate(todo, start=1):
         path = args.out / f"{workload}_{load}_{policy}_run{run_number}.csv"

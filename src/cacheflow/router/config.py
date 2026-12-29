@@ -6,13 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cacheflow.policies.base import RoutingPolicy, Worker
+from cacheflow.policies.cache_only import CacheOnlyPolicy
 from cacheflow.policies.least_load import LeastLoadPolicy
 from cacheflow.policies.round_robin import RoundRobinPolicy
-
-POLICIES: dict[str, Callable[[], RoutingPolicy]] = {
-    "round_robin": RoundRobinPolicy,
-    "least_load": LeastLoadPolicy,
-}
+from cacheflow.prefix_tree import PrefixTree
 
 
 @dataclass(frozen=True)
@@ -23,6 +20,8 @@ class RouterConfig:
     read_s: float
     poll_every_s: float
     max_age_s: float
+    block_size: int
+    max_tokens_per_worker: int
     workers: tuple[Worker, ...]
 
     def __post_init__(self) -> None:
@@ -31,7 +30,17 @@ class RouterConfig:
             raise ValueError(f"unknown policy {self.policy!r}, use one of: {known}")
 
     def make_policy(self) -> RoutingPolicy:
-        return POLICIES[self.policy]()
+        return POLICIES[self.policy](self)
+
+    def make_tree(self) -> PrefixTree:
+        return PrefixTree(self.block_size, self.max_tokens_per_worker)
+
+
+POLICIES: dict[str, Callable[[RouterConfig], RoutingPolicy]] = {
+    "round_robin": lambda _: RoundRobinPolicy(),
+    "least_load": lambda _: LeastLoadPolicy(),
+    "cache_only": lambda config: CacheOnlyPolicy(config.make_tree()),
+}
 
 
 def load_config(path: Path) -> RouterConfig:
@@ -43,4 +52,5 @@ def load_config(path: Path) -> RouterConfig:
         workers=tuple(Worker(**worker) for worker in data["workers"]),
         **data["timeouts"],
         **data["worker_metrics"],
+        **data["prefix_tree"],
     )

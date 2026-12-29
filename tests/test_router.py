@@ -3,13 +3,16 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from cacheflow.mock_worker.engine import load_config as load_mock_config
 from cacheflow.policies.base import Worker
+from cacheflow.policies.cache_only import CacheOnlyPolicy
 from cacheflow.policies.round_robin import RoundRobinPolicy
 from cacheflow.registry import WorkerRegistry
 from cacheflow.router.app import create_app, make_client
@@ -279,6 +282,15 @@ def test_local_config_has_four_workers_and_a_policy() -> None:
     assert len(WorkerRegistry(config.workers).snapshot()) == 4
     assert isinstance(config.make_policy(), RoundRobinPolicy)
     assert make_client(config).timeout == httpx.Timeout(120, connect=5)
+
+
+def test_cache_only_policy_uses_the_config() -> None:
+    config = replace(load_config(ROOT / "configs/local.toml"), policy="cache_only")
+    assert isinstance(config.make_policy(), CacheOnlyPolicy)
+    # The router's guess has the same limits as the workers' real caches.
+    mock = load_mock_config(ROOT / "configs/mock_worker.toml")
+    assert config.block_size == mock.block_size
+    assert config.max_tokens_per_worker == mock.cache_capacity_tokens
 
 
 def test_unknown_policy_is_refused(tmp_path: Path) -> None:

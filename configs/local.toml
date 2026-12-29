@@ -1,7 +1,7 @@
 # Router settings for local development with 4 mock workers.
 # Start the workers first: python -m cacheflow.mock_worker --port 8001 (to 8004)
 
-policy = "round_robin"  # or "least_load"
+policy = "round_robin"  # or "least_load" or "cache_only"
 port = 8000
 
 [timeouts]
@@ -16,6 +16,12 @@ read_s = 120
 # longer used. Starting guesses, not measured.
 poll_every_s = 1
 max_age_s = 3
+
+[prefix_tree]
+# The router's guess of what each worker has cached. Same values as the workers' own
+# caches in configs/mock_worker.toml, which were read from the measured vLLM server.
+block_size = 64
+max_tokens_per_worker = 165888
 
 [[workers]]
 id = "w0"
