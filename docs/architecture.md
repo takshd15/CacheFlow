@@ -47,8 +47,8 @@ Each worker keeps its own KV cache on its GPU. The router never holds GPU memory
 2. Get the healthy workers serving that model.
 3. For each worker: look up the cached prefix length in the prefix tree and read its current load.
 4. The active policy picks a worker. Increase that worker's in-flight count.
-5. Forward the request and stream tokens back as they arrive. Record TTFT when the first token comes through.
-6. Insert the prompt's prefix into the tree for that worker.
+5. Insert the prompt's prefix into the tree for that worker, before forwarding, so that a similar request right behind it goes to the same worker.
+6. Forward the request and stream tokens back as they arrive. Record TTFT when the first token comes through.
 7. On finish, error, timeout or client disconnect, always decrease the in-flight count and record metrics.
 
 If no worker is healthy, return HTTP 503. Retry on another worker only if no tokens have been sent to the client yet.
@@ -86,9 +86,9 @@ Lets Weeks 2–4 run on a laptop for free. It must behave like vLLM where the ro
 ## 7. Prefix tree design
 
 - Keys are **token IDs, never raw text**, grouped in fixed-size blocks (match vLLM's block size; check the docs).
-- Each node stores the set of workers that have that prefix and a last-used time.
+- Each node stores which workers have that prefix. How recently each worker used it is also tracked, for forgetting.
 - Lookup returns, for each worker, how many tokens of the request's prefix match.
-- **Forgetting:** remove entries not used within a time limit and cap the tree per worker (LRU). The tree is a guess; a wrong guess only costs speed, never correctness.
+- **Forgetting:** cap the tree per worker, least recently used first (LRU). No time limit: workers do not forget because time has passed. The tree is a guess; a wrong guess only costs speed, never correctness.
 - When a worker restarts, clear all of its entries.
 
 ## 8. Repository layout

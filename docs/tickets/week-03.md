@@ -41,15 +41,18 @@ Highest possible hit rate: calculated from the Week 2 traffic, as if one worker 
 
 - [ ] `results/simulated/week2_baseline/notes.md` is written (left over from ticket 2.5).
 
-## Decide first (Taksh; write the answer here)
+## Decided by Taksh
 
-- [ ] **No worker knows the prompt, or several know equally much: who gets it?** Suggestion: the one with the fewest requests in flight, then the one with the fewest tokens in the tree. If ties always went to the first worker, w0 would get all of `unique`, and most new documents.
-- [ ] **When does the tree learn about a request?** Suggestion: inside `choose`, right after picking. Two questions about a new document that arrive together then go to the same worker. The price: the tree is wrong if that request fails.
-- [ ] **How does the tree forget?** Suggestion: only a limit per worker, least recently used first, like vLLM. `docs/architecture.md` also plans a time limit, but a worker does not forget because time has passed.
+- [x] **How is it stored?** A real tree: each block is a node that points to the blocks after it. Easier to picture and explain than a flat dictionary of hashes.
+- [x] **How does it forget?** A size limit per worker, least recently used first, like vLLM. No time limit: a worker does not forget because time has passed.
+- [x] **What counts as used?** Only being sent to that worker. Looking a prompt up does not refresh it: the other workers never saw the request.
+- [x] **How big is the limit?** The same as the measured cache, 165,888 tokens. The real cache also holds the replies, which the tree does not see, so check this in Week 5.
+- [x] **No worker knows the prompt, or several know equally much: who gets it?** The one with the fewest requests in flight, then the one with the fewest tokens in the tree, then the one picked longest ago. If ties always went to the first worker, w0 would get too many of the new documents. The last rule was added while building 3.3: once every worker is at its limit they all have the same number of tokens, and in a dry run with idle workers w0 then got 600 of 600 `unique` requests.
+- [x] **When does the tree learn about a request?** Inside `choose`, right after picking. Two questions about a new document that arrive together then go to the same worker. The price: the tree is wrong if that request fails.
 
 ## Tickets (one branch each, in this order)
 
-**Taksh writes the code for 3.1 to 3.3.** The agent explains, writes or suggests tests, and reviews.
+Taksh made the design decisions. At Taksh's request, the agent wrote the code for 3.1 to 3.3; Taksh reviews it and explains it back.
 
 ### 3.1 Prefix tree: remember and look up
 
