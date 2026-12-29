@@ -130,6 +130,8 @@ class Forward(Response):
                     )
                     streaming = kind.startswith("text/event-stream")
                     async for chunk in reply.aiter_raw():
+                        # Only the first call counts: that was the first token.
+                        self._policy.reading_done(self._request, worker)
                         await send(
                             {
                                 "type": "http.response.body",
@@ -148,6 +150,9 @@ class Forward(Response):
                 else:
                     message = f"lost or no connection to worker {worker.id}"
                     failure = error_body(502, "BadGateway", message)
+            finally:
+                # Also when it failed or the client left before the first token.
+                self._policy.reading_done(self._request, worker)
 
         # The count is down before the client sees the end of the reply.
         if failure is not None and streaming is None:

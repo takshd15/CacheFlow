@@ -21,7 +21,7 @@ class WorkerSnapshot:
     in_flight: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)  # two requests with the same prompt are not equal
 class RouteRequest:
     """The parts of a request that a policy may look at."""
 
@@ -42,3 +42,9 @@ class RoutingPolicy(Protocol):
         Raises NoWorkersError if it is empty.
         """
         ...
+
+    def reading_done(self, request: RouteRequest, worker: Worker) -> None:
+        """The worker sent its first token for this request, or the request ended.
+
+        Can be called more than once. Policies that do not care can leave it out.
+        """

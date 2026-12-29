@@ -5,12 +5,13 @@ from collections.abc import Sequence
 from cacheflow.policies.base import (
     NoWorkersError,
     RouteRequest,
+    RoutingPolicy,
     Worker,
     WorkerSnapshot,
 )
 
 
-class LeastLoadPolicy:
+class LeastLoadPolicy(RoutingPolicy):
     def choose(
         self, request: RouteRequest, workers: Sequence[WorkerSnapshot]
     ) -> Worker:

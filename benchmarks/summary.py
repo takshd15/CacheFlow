@@ -20,6 +20,7 @@ STYLES = {
     "round_robin": ("#257de0", "o"),
     "least_load": ("#f47230", "s"),
     "cache_only": ("#00b894", "^"),
+    "cache_load": ("#f2a600", "D"),
 }
 Key = tuple[str, float, str]  # workload, rate, policy
 

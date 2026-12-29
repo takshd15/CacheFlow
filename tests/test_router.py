@@ -11,9 +11,12 @@ import httpx
 import pytest
 
 from cacheflow.mock_worker.engine import load_config as load_mock_config
-from cacheflow.policies.base import Worker
+from cacheflow.policies.base import RoutingPolicy, Worker
+from cacheflow.policies.cache_load import CacheLoadPolicy
 from cacheflow.policies.cache_only import CacheOnlyPolicy
 from cacheflow.policies.round_robin import RoundRobinPolicy
+from cacheflow.prefix_tree import PrefixTree
+from cacheflow.reading_time import ReadingTime
 from cacheflow.registry import WorkerRegistry
 from cacheflow.router.app import create_app, make_client
 from cacheflow.router.config import load_config
@@ -54,12 +57,14 @@ def replies(stream: Stream) -> Handler:
 class Call:
     """One request to the router, spoken as raw ASGI so a client can leave early."""
 
-    def __init__(self, handler: Handler, workers: int = 1) -> None:
+    def __init__(
+        self, handler: Handler, workers: int = 1, policy: RoutingPolicy | None = None
+    ) -> None:
         self.registry = WorkerRegistry(
             Worker(id=f"w{i}", url=f"http://worker-{i}") for i in range(workers)
         )
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        self._app = create_app(self.registry, RoundRobinPolicy(), client)
+        self._app = create_app(self.registry, policy or RoundRobinPolicy(), client)
         self.leave = asyncio.Event()
         self.status = 0
         self.headers: dict[str, str] = {}
@@ -238,6 +243,52 @@ def test_client_leaving_during_the_reply_closes_the_worker_stream() -> None:
     asyncio.run(go())
 
 
+def cache_load() -> CacheLoadPolicy:
+    # Every request counts as 1 ms of reading.
+    return CacheLoadPolicy(PrefixTree(64, 640), ReadingTime(1, 0, 0, 0))
+
+
+def test_reading_is_done_at_the_first_token() -> None:
+    async def go() -> None:
+        first, rest = asyncio.Event(), asyncio.Event()
+        policy = cache_load()
+        call = Call(replies(Stream(first, b"a", rest, b"b")), policy=policy)
+        task = asyncio.create_task(call.run())
+        await settle()
+        assert (policy.waiting_ms("w0"), call.in_flight) == (1, 1)
+        first.set()
+        await settle()
+        assert (policy.waiting_ms("w0"), call.in_flight) == (0, 1)
+        rest.set()
+        await task
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("x"), httpx.ReadTimeout("x")])
+def test_failed_requests_do_not_stay_in_the_queue(error: Exception) -> None:
+    async def go() -> None:
+        policy = cache_load()
+        await Call(replies(Stream(error)), policy=policy).run()
+        assert policy.waiting_ms("w0") == 0
+
+    asyncio.run(go())
+
+
+def test_clients_that_leave_do_not_stay_in_the_queue() -> None:
+    async def go() -> None:
+        policy = cache_load()
+        call = Call(replies(Stream(asyncio.Event())), policy=policy)
+        task = asyncio.create_task(call.run())
+        await settle()
+        assert policy.waiting_ms("w0") == 1
+        call.leave.set()
+        await task
+        assert policy.waiting_ms("w0") == 0
+
+    asyncio.run(go())
+
+
 def test_worker_errors_are_passed_on() -> None:
     async def go() -> None:
         async def handler(_: httpx.Request) -> httpx.Response:
@@ -291,6 +342,15 @@ def test_cache_only_policy_uses_the_config() -> None:
     mock = load_mock_config(ROOT / "configs/mock_worker.toml")
     assert config.block_size == mock.block_size
     assert config.max_tokens_per_worker == mock.cache_capacity_tokens
+
+
+def test_reading_time_is_the_formula_fitted_in_week_1() -> None:
+    config = replace(load_config(ROOT / "configs/local.toml"), policy="cache_load")
+    assert isinstance(config.make_policy(), CacheLoadPolicy)
+    timing = load_mock_config(ROOT / "configs/mock_worker.toml").timing
+    for prompt, cached in [(2048, 0), (8320, 8192), (16384, 8192)]:
+        estimate = config.reading_time.estimate_ms(prompt, cached)
+        assert estimate == pytest.approx(timing.prefill_ms(prompt, cached))
 
 
 def test_unknown_policy_is_refused(tmp_path: Path) -> None:

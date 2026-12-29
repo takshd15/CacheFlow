@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cacheflow.policies.base import RoutingPolicy, Worker
+from cacheflow.policies.cache_load import CacheLoadPolicy
 from cacheflow.policies.cache_only import CacheOnlyPolicy
 from cacheflow.policies.least_load import LeastLoadPolicy
 from cacheflow.policies.round_robin import RoundRobinPolicy
 from cacheflow.prefix_tree import PrefixTree
+from cacheflow.reading_time import ReadingTime
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,7 @@ class RouterConfig:
     max_age_s: float
     block_size: int
     max_tokens_per_worker: int
+    reading_time: ReadingTime
     workers: tuple[Worker, ...]
 
     def __post_init__(self) -> None:
@@ -40,6 +43,9 @@ POLICIES: dict[str, Callable[[RouterConfig], RoutingPolicy]] = {
     "round_robin": lambda _: RoundRobinPolicy(),
     "least_load": lambda _: LeastLoadPolicy(),
     "cache_only": lambda config: CacheOnlyPolicy(config.make_tree()),
+    "cache_load": lambda config: CacheLoadPolicy(
+        config.make_tree(), config.reading_time
+    ),
 }
 
 
@@ -53,4 +59,5 @@ def load_config(path: Path) -> RouterConfig:
         **data["timeouts"],
         **data["worker_metrics"],
         **data["prefix_tree"],
+        reading_time=ReadingTime(**data["reading_time"]),
     )

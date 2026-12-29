@@ -5,12 +5,13 @@ from collections.abc import Sequence
 from cacheflow.policies.base import (
     NoWorkersError,
     RouteRequest,
+    RoutingPolicy,
     Worker,
     WorkerSnapshot,
 )
 
 
-class RoundRobinPolicy:
+class RoundRobinPolicy(RoutingPolicy):
     def __init__(self) -> None:
         self._next_index = 0
 

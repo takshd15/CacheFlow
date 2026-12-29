@@ -8,13 +8,14 @@ from collections.abc import Sequence
 from cacheflow.policies.base import (
     NoWorkersError,
     RouteRequest,
+    RoutingPolicy,
     Worker,
     WorkerSnapshot,
 )
 from cacheflow.prefix_tree import PrefixTree
 
 
-class CacheOnlyPolicy:
+class CacheOnlyPolicy(RoutingPolicy):
     def __init__(self, tree: PrefixTree) -> None:
         self._tree = tree
         self._picks = 0
