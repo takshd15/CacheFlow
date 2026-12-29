@@ -124,7 +124,7 @@ Create files only when the week that needs them starts.
 |---|---|---|
 | 1 | Learn the concepts. Run vLLM on 1 rented GPU with prefix caching; measure TTFT for repeated long prompts with caching on and off. Build the mock worker using those numbers. | CSV of real TTFT numbers, a chart, and a mock worker whose cached vs uncached timings roughly match it |
 | 2 | Router with OpenAI-compatible API and streaming. Round-robin and least-load policies. Registry reading worker `/metrics`. Load generator with 3 workloads (shared system prompt, multi-turn chat, repeated documents). | Load test through the router against 4 mock workers produces baseline results in `results/simulated/` |
-| 3 | Prefix tree with forgetting. Cache-only policy. Unit tests. | Tests pass. Cache-only beats round-robin on the shared-prefix workload (simulated) |
+| 3 | Prefix tree with forgetting. Cache-only policy. Unit tests. | Tests pass. Cache-only has a higher cache hit rate than round-robin on the `documents` workload (simulated) |
 | 4 | Cache + load policy. Health checks and failover. Prometheus metrics and Grafana dashboard. Docker Compose. | Killing one worker mid-test causes no failed requests after the first error; dashboard shows per-worker load and cache hits |
 | 5 | Real benchmarks on 2–4 rented GPUs, every test planned in advance. All policies × all workloads × rising user counts. Required: compare with the SGLang router. Goal, chosen in advance: lower p99 TTFT than SGLang on `documents`. | Raw results in `results/measured/`, at least 3 runs per setup |
 | 6 | Charts, README, architecture diagram, demo video, write-up including what didn't work. Optional Kubernetes. | Someone can clone the repo and run the local demo with one command |
