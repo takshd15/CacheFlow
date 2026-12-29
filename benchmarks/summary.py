@@ -152,7 +152,9 @@ def draw(groups: dict[Key, list[RunSummary]], out: Path) -> None:
     )
     shown = [p for p in STYLES if any(p == policy for _, _, policy in groups)]
     for column, workload in enumerate(workloads):
-        fastest = max(rate for w, rate, _ in groups if w == workload)
+        rates = {rate for w, rate, _ in groups if w == workload}
+        fastest = max(rates)
+        one_rate = len(rates) == 1  # then the policies stand side by side
         for row, (field, name) in enumerate(charts):
             axes = grid[row][column]
             for number, policy in enumerate(shown):
@@ -166,7 +168,7 @@ def draw(groups: dict[Key, list[RunSummary]], out: Path) -> None:
                 shift = (number - (len(shown) - 1) / 2) * 0.03 * fastest
                 middle = [median(values) for _, values in points]
                 axes.errorbar(
-                    [rate + shift for rate, _ in points],
+                    [number if one_rate else rate + shift for rate, _ in points],
                     middle,
                     yerr=[
                         [m - min(v) for m, (_, v) in zip(middle, points, strict=True)],
@@ -188,7 +190,11 @@ def draw(groups: dict[Key, list[RunSummary]], out: Path) -> None:
                 axes.yaxis.set_major_locator(LogLocator(subs=(1, 2, 5)))
                 axes.yaxis.set_minor_formatter(NullFormatter())
                 axes.yaxis.set_major_formatter("{x:,.0f}")
-            axes.set_xlim(0, fastest * 1.1)
+            if one_rate:
+                axes.set_xlim(-0.5, len(shown) - 0.5)
+                axes.set_xticks(range(len(shown)), shown, rotation=30, ha="right")
+            else:
+                axes.set_xlim(0, fastest * 1.1)
             axes.grid(axis="y", color="#e5e5e5", linewidth=0.8)
             axes.set_axisbelow(True)
             axes.spines[["top", "right"]].set_visible(False)
@@ -196,8 +202,9 @@ def draw(groups: dict[Key, list[RunSummary]], out: Path) -> None:
             if column == 0:
                 axes.set_ylabel(name, color="#666666")
             if row == 0:
-                axes.set_title(workload, color="#191919")
-            if row == len(charts) - 1:
+                title = f"{workload}, {fastest:g}/s" if one_rate else workload
+                axes.set_title(title, color="#191919")
+            if row == len(charts) - 1 and not one_rate:
                 axes.set_xlabel("Requests per second", color="#666666")
     figure.suptitle("Simulated TTFT with 4 mock workers, by policy", color="#191919")
     handles, labels = grid[0][0].get_legend_handles_labels()
