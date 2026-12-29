@@ -40,6 +40,14 @@ def test_workloads_share_as_much_as_they_say() -> None:
     assert len(set(starts("shared_prefix", 100))) == 8
     assert len(set(starts("documents", 400))) <= 40
     assert len(set(starts("unique", 100))) == 100
+    assert len(set(starts("one_app", 100))) == 1
+
+
+def test_four_in_five_viral_questions_are_about_one_document() -> None:
+    documents = starts("viral", 1000)
+    most_popular = max(map(documents.count, set(documents)))
+    assert most_popular / len(documents) == pytest.approx(0.8, abs=0.04)
+    assert len(set(documents)) == 20
 
 
 def test_every_chat_turn_repeats_the_one_before() -> None:

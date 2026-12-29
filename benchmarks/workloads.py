@@ -24,6 +24,7 @@ OPEN_CHATS, CHAT_TURNS, FIRST_TOKENS, TURN_TOKENS = 32, 6, 512, 256
 # 327,680 tokens of documents: more than one worker's cache (165,888), less than four.
 DOCUMENTS, DOCUMENT_TOKENS = 40, 8192
 UNIQUE_TOKENS = 2048
+VIRAL_SHARE, OTHER_DOCUMENTS = 0.8, 19
 
 
 @dataclass(frozen=True)
@@ -73,11 +74,29 @@ def unique(rng: random.Random) -> Iterator[Tokens]:
         yield tokens(rng, UNIQUE_TOKENS)
 
 
+def one_app(rng: random.Random) -> Iterator[Tokens]:
+    """Everybody uses the same app, so every prompt starts with the same text."""
+    system = tokens(rng, SYSTEM_TOKENS)
+    while True:
+        yield system + tokens(rng, QUESTION_TOKENS)
+
+
+def viral(rng: random.Random) -> Iterator[Tokens]:
+    """Most questions are about one document, the rest about a few others."""
+    popular = tokens(rng, DOCUMENT_TOKENS)
+    others = [tokens(rng, DOCUMENT_TOKENS) for _ in range(OTHER_DOCUMENTS)]
+    while True:
+        document = popular if rng.random() < VIRAL_SHARE else rng.choice(others)
+        yield document + tokens(rng, QUESTION_TOKENS)
+
+
 WORKLOADS: dict[str, Callable[[random.Random], Iterator[Tokens]]] = {
     "shared_prefix": shared_prefix,
     "chat": chat,
     "documents": documents,
     "unique": unique,
+    "one_app": one_app,
+    "viral": viral,
 }
 
 

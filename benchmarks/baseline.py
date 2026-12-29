@@ -28,6 +28,7 @@ from cacheflow.router.config import POLICIES, RouterConfig, load_config
 
 ROUTER_CONFIG = Path("configs/local.toml")
 MOCK_CONFIG = Path("configs/mock_worker.toml")
+WEEK_2_WORKLOADS = ("shared_prefix", "chat", "documents", "unique")
 LOADS = {"light": 0.4, "busy": 0.8, "overloaded": 1.2}
 SEEDS = (42, 43, 44)
 DIRECT = "direct"  # the control: straight to the workers, without the router
@@ -112,8 +113,12 @@ def main() -> None:
     )
     parser.add_argument("--seconds", type=float, default=45, help="length of a run")
     parser.add_argument("--warmup", type=float, default=15, help="part of --seconds")
-    parser.add_argument("--workloads", nargs="+", choices=WORKLOADS, default=WORKLOADS)
-    parser.add_argument("--loads", nargs="+", choices=LOADS, default=LOADS)
+    parser.add_argument(
+        "--workloads", nargs="+", choices=WORKLOADS, default=WEEK_2_WORKLOADS
+    )
+    traffic = parser.add_mutually_exclusive_group()
+    traffic.add_argument("--loads", nargs="+", choices=LOADS, default=LOADS)
+    traffic.add_argument("--rate", type=float, help="requests/s, instead of --loads")
     parser.add_argument(
         "--policies",
         nargs="+",
@@ -125,6 +130,8 @@ def main() -> None:
     args = parser.parse_args()
     if not 0 <= args.warmup < args.seconds:
         parser.error("--warmup must be shorter than --seconds")
+    if args.rate is not None and args.rate <= 0:
+        parser.error("--rate must be above 0")
 
     config = load_config(ROUTER_CONFIG)
     commit = git_commit()
@@ -132,7 +139,7 @@ def main() -> None:
         (run_number, workload, load, policy)
         for run_number in range(1, args.runs + 1)
         for workload in args.workloads
-        for load in args.loads
+        for load in ([f"{args.rate:g}rps"] if args.rate else args.loads)
         for policy in args.policies
         if policy != DIRECT or workload == "unique"
     ]
@@ -140,7 +147,9 @@ def main() -> None:
         path = args.out / f"{workload}_{load}_{policy}_run{run_number}.csv"
         if path.exists():
             continue
-        rate = round(LOADS[load] * full_rate(workload, len(config.workers)), 1)
+        rate = args.rate or round(
+            LOADS[load] * full_rate(workload, len(config.workers)), 1
+        )
         count = max(1, round(rate * args.seconds))
         seed = SEEDS[run_number - 1]
         with servers(config, policy):
