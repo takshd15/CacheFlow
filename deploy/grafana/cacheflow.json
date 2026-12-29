@@ -23,7 +23,7 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Requests per second",
+      "title": "Requests/s",
       "description": "Sent to the workers, last 15 seconds.",
       "datasource": {
         "type": "prometheus",
@@ -182,8 +182,8 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "Failed tries, last 5 min",
-      "description": "Lost connections, timeouts and 5xx. A second worker may still have answered.",
+      "title": "Failed tries",
+      "description": "Last 5 minutes. Lost connections, timeouts and 5xx. A second worker may still have answered.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -235,8 +235,8 @@
     {
       "id": 5,
       "type": "stat",
-      "title": "Second tries, last 5 min",
-      "description": "Requests that another worker took over.",
+      "title": "Retries",
+      "description": "Last 5 minutes. Requests that another worker took over.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -372,20 +372,8 @@
             "lineWidth": 0
           },
           "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "#d03b3b",
-                "value": null
-              },
-              {
-                "color": "#4a4a4a",
-                "value": 1
-              }
-            ]
+            "mode": "fixed",
+            "fixedColor": "#4a4a4a"
           },
           "mappings": [
             {
