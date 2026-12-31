@@ -60,12 +60,17 @@ def chat(rng: random.Random) -> Iterator[Tokens]:
         yield tuple(token for turn in turns for token in turn)
 
 
-def documents(rng: random.Random) -> Iterator[Tokens]:
+def documents(rng: random.Random, count: int = DOCUMENTS) -> Iterator[Tokens]:
     """Questions about long documents; document k is asked about 1/k as often."""
-    texts = [tokens(rng, DOCUMENT_TOKENS) for _ in range(DOCUMENTS)]
-    weights = [1 / rank for rank in range(1, DOCUMENTS + 1)]
+    texts = [tokens(rng, DOCUMENT_TOKENS) for _ in range(count)]
+    weights = [1 / rank for rank in range(1, count + 1)]
     while True:
         yield rng.choices(texts, weights)[0] + tokens(rng, QUESTION_TOKENS)
+
+
+def documents_24(rng: random.Random) -> Iterator[Tokens]:
+    """The same for 2 workers: 196,608 tokens, more than one cache, less than two."""
+    return documents(rng, 24)
 
 
 def unique(rng: random.Random) -> Iterator[Tokens]:
@@ -94,6 +99,7 @@ WORKLOADS: dict[str, Callable[[random.Random], Iterator[Tokens]]] = {
     "shared_prefix": shared_prefix,
     "chat": chat,
     "documents": documents,
+    "documents_24": documents_24,
     "unique": unique,
     "one_app": one_app,
     "viral": viral,

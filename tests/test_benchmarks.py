@@ -39,6 +39,7 @@ def starts(name: str, count: int) -> list[tuple[int, ...]]:
 def test_workloads_share_as_much_as_they_say() -> None:
     assert len(set(starts("shared_prefix", 100))) == 8
     assert len(set(starts("documents", 400))) <= 40
+    assert len(set(starts("documents_24", 400))) <= 24
     assert len(set(starts("unique", 100))) == 100
     assert len(set(starts("one_app", 100))) == 1
 

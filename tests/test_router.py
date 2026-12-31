@@ -489,6 +489,12 @@ def test_docker_config_differs_only_in_policy_and_addresses() -> None:
     assert replace(docker, policy=local.policy, workers=local.workers) == local
 
 
+def test_gpu_config_is_the_local_one_with_two_workers() -> None:
+    local = load_config(ROOT / "configs/local.toml")
+    gpu = load_config(ROOT / "configs/gpu.toml")
+    assert gpu == replace(local, workers=local.workers[:2])
+
+
 def test_cache_only_policy_uses_the_config() -> None:
     config = replace(load_config(ROOT / "configs/local.toml"), policy="cache_only")
     assert isinstance(config.make_policy(), CacheOnlyPolicy)
