@@ -112,6 +112,10 @@ def create_app(engine: MockEngine) -> FastAPI:
     async def metrics() -> PlainTextResponse:
         return PlainTextResponse(render_metrics(engine))
 
+    @app.post("/reset_prefix_cache")
+    async def reset_prefix_cache() -> dict[str, bool]:
+        return {"success": engine.reset_cache()}
+
     @app.post("/v1/completions", response_model=None)
     async def completions(
         request: CompletionRequest, http: Request

@@ -23,16 +23,15 @@ import httpx
 from loadgen import Result, make_sender, run
 from workloads import WORKLOADS, plan
 
+from cacheflow.http_transport import AiohttpTransport
+
 
 def make_client(base_url: str) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         base_url=base_url,
         # Longer than the router's own limit, so its error arrives, not ours.
         timeout=httpx.Timeout(150, connect=10),
-        # The limit on idle connections keeps httpx fast; see router/app.py.
-        limits=httpx.Limits(
-            max_connections=None, max_keepalive_connections=20, keepalive_expiry=2
-        ),
+        transport=AiohttpTransport(),
         trust_env=False,
     )
 

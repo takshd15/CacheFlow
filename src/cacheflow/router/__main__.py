@@ -24,6 +24,9 @@ def main() -> None:
         default=1,
         help="for tests: 0.5 makes cache_load think new text is read twice as fast",
     )
+    parser.add_argument(
+        "--reading-weight", type=float, help="for cache_load, instead of the config's"
+    )
     args = parser.parse_args()
     if args.new_text_cost <= 0:
         parser.error("--new-text-cost must be above 0")
@@ -32,6 +35,8 @@ def main() -> None:
         config = replace(config, policy=args.policy)
     reading_time = config.reading_time.with_new_text_cost(args.new_text_cost)
     config = replace(config, reading_time=reading_time)
+    if args.reading_weight is not None:
+        config = replace(config, reading_weight=args.reading_weight)
     policy = config.make_policy()
     registry = WorkerRegistry(
         config.workers,

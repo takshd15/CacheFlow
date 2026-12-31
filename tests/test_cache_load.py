@@ -130,3 +130,26 @@ def test_only_picks_from_the_workers_it_is_given() -> None:
 def test_empty_worker_list_raises() -> None:
     with pytest.raises(NoWorkersError):
         send(new_policy(), QUESTION)
+
+
+@pytest.mark.parametrize(("weight", "expected"), [(1, "w0"), (2, "w1")])
+def test_higher_weight_keeps_a_request_longer_where_its_text_is(
+    weight: float, expected: str
+) -> None:
+    tree = PrefixTree(block_size=2, max_tokens_per_worker=1000)
+    tree.insert(DOCUMENT, "w1")
+    policy = CacheLoadPolicy(tree, TEN_PER_TOKEN, weight)
+    keep_busy(policy, "w1", 9)
+    # Weight 1: 90 + 20 against 100. Weight 2: 90 + 2 * 20 against 2 * 100.
+    assert send(policy, QUESTION, "w0", "w1")[1].id == expected
+
+
+def test_weight_does_not_change_the_estimate_of_the_waiting_work() -> None:
+    policy = CacheLoadPolicy(PrefixTree(2, 1000), TEN_PER_TOKEN, reading_weight=3)
+    keep_busy(policy, "w0", 5)
+    assert policy.waiting_ms("w0") == 50
+
+
+def test_weight_must_be_above_zero() -> None:
+    with pytest.raises(ValueError, match="reading_weight"):
+        CacheLoadPolicy(PrefixTree(2, 1000), TEN_PER_TOKEN, reading_weight=0)

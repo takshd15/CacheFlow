@@ -26,6 +26,7 @@ class RouterConfig:
     block_size: int
     max_tokens_per_worker: int
     reading_time: ReadingTime
+    reading_weight: float
     workers: tuple[Worker, ...]
 
     def __post_init__(self) -> None:
@@ -45,7 +46,7 @@ POLICIES: dict[str, Callable[[RouterConfig], RoutingPolicy]] = {
     "least_load": lambda _: LeastLoadPolicy(),
     "cache_only": lambda config: CacheOnlyPolicy(config.make_tree()),
     "cache_load": lambda config: CacheLoadPolicy(
-        config.make_tree(), config.reading_time
+        config.make_tree(), config.reading_time, config.reading_weight
     ),
 }
 
@@ -60,5 +61,6 @@ def load_config(path: Path) -> RouterConfig:
         **data["timeouts"],
         **data["worker_metrics"],
         **data["prefix_tree"],
+        **data["cache_load"],
         reading_time=ReadingTime(**data["reading_time"]),
     )

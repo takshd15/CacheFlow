@@ -293,3 +293,20 @@ def test_metric_names_types_and_labels_match_the_real_server() -> None:
     mock = shape(render_metrics(engine))
     assert len(mock) == 16  # 8 metrics, a type and a value line each
     assert mock <= shape(real)
+
+
+def test_clearing_the_cache_is_refused_while_a_request_runs() -> None:
+    engine, time = engine_with_time()
+    prompt = range(20)
+    refused: list[bool] = []
+
+    async def clear_during_the_request() -> None:
+        await time.sleep(0.001)
+        refused.append(engine.reset_cache())
+
+    asyncio.run(time.run(token_times(engine, time, prompt), clear_during_the_request()))
+    assert refused == [False]
+    hits = engine.stats.cache_hits
+    assert engine.reset_cache()
+    asyncio.run(time.run(token_times(engine, time, prompt)))
+    assert engine.stats.cache_hits == hits  # nothing was cached any more

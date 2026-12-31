@@ -72,6 +72,9 @@ class PrefixCache:
         self._capacity = capacity_tokens // block_size
         self._blocks: OrderedDict[int, None] = OrderedDict()
 
+    def clear(self) -> None:
+        self._blocks.clear()
+
     def _keys(self, prompt: Sequence[int]) -> list[int]:
         keys: list[int] = []
         parent = 0
@@ -131,6 +134,13 @@ class MockEngine:
 
     def now(self) -> float:
         return self._clock()
+
+    def reset_cache(self) -> bool:
+        """Forget all prompts. Like vLLM, refuse while requests are running."""
+        if self.stats.running or self.stats.waiting:
+            return False
+        self._cache.clear()
+        return True
 
     async def _sleep_until(self, deadline: float) -> None:
         """Wait for a moment, not a duration, so small delays do not add up."""

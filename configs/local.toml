@@ -26,6 +26,11 @@ max_failed_readings = 3
 block_size = 64
 max_tokens_per_worker = 165888
 
+[cache_load]
+# How heavily reading a prompt counts against waiting in the queue. Above 1, requests
+# stay longer with the worker that has their text. To be tuned in Week 5.
+reading_weight = 1
+
 [reading_time]
 # How long a worker needs to read a prompt, for the policy cache_load. Fitted to the
 # Week 1 GPU measurements; the same values as in configs/mock_worker.toml. So against

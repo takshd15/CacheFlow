@@ -17,6 +17,7 @@ from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel, Field, ValidationError
 from starlette.types import Receive, Scope, Send
 
+from cacheflow.http_transport import AiohttpTransport
 from cacheflow.load_poller import LoadPoller
 from cacheflow.metrics import Outcome, RouterMetrics
 from cacheflow.policies.base import NoWorkersError, RouteRequest, RoutingPolicy, Worker
@@ -40,16 +41,7 @@ class CompletionRequest(BaseModel):
 def make_client(config: RouterConfig) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         timeout=httpx.Timeout(config.read_s, connect=config.connect_s),
-        limits=httpx.Limits(
-            # No limit: otherwise requests would queue here, unseen by the policies.
-            max_connections=None,
-            # Idle ones only. Without a limit, httpcore 1.0.9 recounts all connections
-            # for every idle one, which took seconds after a burst of 160 requests.
-            max_keepalive_connections=20,
-            # Shorter than the 5 s after which uvicorn closes an idle connection,
-            # so the router does not send on one that is just being closed.
-            keepalive_expiry=2,
-        ),
+        transport=AiohttpTransport(),
         trust_env=False,  # never send prompts through a proxy
     )
 

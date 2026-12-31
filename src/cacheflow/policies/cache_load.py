@@ -1,9 +1,14 @@
 """Cache + load, the CacheFlow policy: the worker that should start answering first.
 
-    score = work still waiting on the worker + time to read the new part of the prompt
+    score = work still waiting on the worker
+            + reading_weight * time to read the new part of the prompt
 
 So a request goes where its text is cached, unless the queue there takes longer than
 reading the text again on another worker.
+
+With weight 1 the score is the time until this request is answered. But reading text
+again also delays everybody who comes after it on that worker. A higher weight counts
+that too: with 2, the queue has to be twice as long before a request moves away.
 """
 
 from collections import defaultdict
@@ -21,9 +26,14 @@ from cacheflow.reading_time import ReadingTime
 
 
 class CacheLoadPolicy(RoutingPolicy):
-    def __init__(self, tree: PrefixTree, reading_time: ReadingTime) -> None:
+    def __init__(
+        self, tree: PrefixTree, reading_time: ReadingTime, reading_weight: float = 1
+    ) -> None:
+        if reading_weight <= 0:
+            raise ValueError("reading_weight must be above 0")
         self._tree = tree
         self._reading_time = reading_time
+        self._reading_weight = reading_weight
         # For each worker: the requests it has not read yet, with the estimated time.
         self._waiting: defaultdict[str, dict[RouteRequest, float]] = defaultdict(dict)
         self._picks = 0
@@ -48,7 +58,8 @@ class CacheLoadPolicy(RoutingPolicy):
             """Lowest wins. Each number only matters if all before it are equal."""
             worker_id = snapshot.worker.id
             return (
-                self.waiting_ms(worker_id) + reading_ms[worker_id],
+                self.waiting_ms(worker_id)
+                + self._reading_weight * reading_ms[worker_id],
                 snapshot.in_flight,  # least busy
                 self._tree.size(worker_id),  # emptiest
                 self._last_pick.get(worker_id, 0),  # picked longest ago

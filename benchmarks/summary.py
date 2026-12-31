@@ -1,8 +1,9 @@
-"""Turn the CSVs of baseline.py into a table and a chart. The results are SIMULATED.
+"""Turn the CSVs of baseline.py into a table and a chart.
 
     uv run python benchmarks/summary.py results/simulated/week2_baseline
 
-Prints a Markdown table and saves chart.png in the same folder.
+Prints a Markdown table and saves chart.png in the same folder. Both say whether the
+results are simulated or measured. That comes from the files.
 """
 
 import argparse
@@ -21,6 +22,7 @@ STYLES = {
     "least_load": ("#f47230", "s"),
     "cache_only": ("#00b894", "^"),
     "cache_load": ("#f2a600", "D"),
+    "vllm_router": ("#8e5bd0", "v"),
 }
 Key = tuple[str, float, str]  # workload, rate, policy
 
@@ -47,7 +49,21 @@ def read(path: Path) -> tuple[dict[str, str], list[dict[str, str]]]:
     return setup, list(csv.DictReader(lines[len(header) :]))
 
 
-def summarize_run(rows: list[dict[str, str]], warmup_s: float) -> RunSummary:
+def busiest(rows: list[dict[str, str]], per_worker: str) -> float:
+    """Part of the requests that went to the busiest worker.
+
+    Other routers do not say which worker answered. Then it comes from the workers'
+    own counts (`per_worker`), which include the warm-up.
+    """
+    split = Counter(r["worker"] for r in rows)
+    if "" in split:
+        split = Counter(dict(enumerate(map(int, per_worker.split()))))
+    return max(split.values()) / split.total() if split.total() else float("nan")
+
+
+def summarize_run(
+    rows: list[dict[str, str]], warmup_s: float, per_worker: str = ""
+) -> RunSummary:
     cold = [r for r in rows if float(r["planned_s"]) < warmup_s]
     warm = [r for r in rows if float(r["planned_s"]) >= warmup_s]
     good = [r for r in warm if not r["error"]]
@@ -60,7 +76,6 @@ def summarize_run(rows: list[dict[str, str]], warmup_s: float) -> RunSummary:
     )
     tokens = sum(int(r["output_tokens"]) for r in good)
     nan = float("nan")
-    split = Counter(r["worker"] for r in good)
     return RunSummary(
         mean_ms=mean(ttft) if ttft else nan,
         median_ms=median(ttft) if ttft else nan,
@@ -69,25 +84,45 @@ def summarize_run(rows: list[dict[str, str]], warmup_s: float) -> RunSummary:
         tokens_per_s=tokens / (end - start) if end > start else nan,
         hit_rate=sum(int(r["cached_tokens"] or 0) for r in good)
         / max(1, sum(int(r["prompt_tokens"]) for r in good)),
-        busiest_share=max(split.values(), default=nan) / max(1, len(good)),
+        busiest_share=busiest(good, per_worker),
         error_rate=1 - len(good) / len(warm),
         late_ms=max(float(r["sent_late_ms"]) for r in rows),
     )
 
 
-def load(folder: Path) -> dict[Key, list[RunSummary]]:
+@dataclass(frozen=True)
+class About:
+    """What all files in a folder have in common. Files that differ are not mixed."""
+
+    commit: str
+    workers: str
+    measured: bool
+    output_tokens: str
+
+    @classmethod
+    def of(cls, setup: dict[str, str]) -> "About":
+        workers = setup["workers"]
+        # Files from before Week 5 have no "results" line, and are all simulated.
+        measured = setup.get("results", "simulated") == "measured"
+        if measured == ("(simulated)" in workers):
+            raise SystemExit(f"unclear if simulated or measured: {workers}")
+        return cls(setup["commit"], workers, measured, setup.get("output tokens", "16"))
+
+
+def load(folder: Path) -> tuple[dict[Key, list[RunSummary]], About]:
     groups: dict[Key, list[RunSummary]] = defaultdict(list)
-    commits = set()
+    abouts = set()
     for path in sorted(folder.glob("*.csv")):
         setup, rows = read(path)
         key = setup["workload"], float(setup["rate per s"]), setup["policy"]
-        groups[key].append(summarize_run(rows, float(setup["warm-up s"])))
-        commits.add(setup["commit"])
+        per_worker = setup.get("requests per worker", "")
+        groups[key].append(summarize_run(rows, float(setup["warm-up s"]), per_worker))
+        abouts.add(About.of(setup))
     if not groups:
         raise SystemExit(f"no CSV files in {folder}")
-    if len(commits) > 1:
-        raise SystemExit(f"these files come from different versions: {commits}")
-    return dict(sorted(groups.items()))
+    if len(abouts) > 1:
+        raise SystemExit(f"these files do not belong together: {abouts}")
+    return dict(sorted(groups.items())), abouts.pop()
 
 
 def spread(values: list[float]) -> str:
@@ -95,10 +130,14 @@ def spread(values: list[float]) -> str:
     return f"{median(values):,.0f} ({min(values):,.0f}–{max(values):,.0f})"
 
 
-def table(groups: dict[Key, list[RunSummary]]) -> str:
+def table(groups: dict[Key, list[RunSummary]], about: About) -> str:
+    kind = (
+        f"**Measured** with {about.workers}."
+        if about.measured
+        else "**Simulated** with mock workers."
+    )
     lines = [
-        "**Simulated** with mock workers. TTFT in ms: median of the runs (lowest–"
-        "highest run).",
+        f"{kind} TTFT in ms: median of the runs (lowest–highest run).",
         "",
         "| Workload | Rate/s | Policy | Runs | Mean TTFT | Median TTFT | p99 TTFT "
         "| Cold start | Tokens/s | Cache hits | Busiest worker gets | Errors "
@@ -127,7 +166,7 @@ def table(groups: dict[Key, list[RunSummary]]) -> str:
     return "\n".join(lines)
 
 
-def draw(groups: dict[Key, list[RunSummary]], out: Path) -> None:
+def draw(groups: dict[Key, list[RunSummary]], about: About, out: Path) -> None:
     # Imported here so the functions above can be tested without matplotlib.
     import matplotlib
 
@@ -206,7 +245,9 @@ def draw(groups: dict[Key, list[RunSummary]], out: Path) -> None:
                 axes.set_title(title, color="#191919")
             if row == len(charts) - 1 and not one_rate:
                 axes.set_xlabel("Requests per second", color="#666666")
-    figure.suptitle("Simulated TTFT with 4 mock workers, by policy", color="#191919")
+    kind = "Measured" if about.measured else "Simulated"
+    workers = about.workers.removesuffix(" (simulated)")
+    figure.suptitle(f"{kind} TTFT with {workers}, by policy", color="#191919")
     handles, labels = grid[0][0].get_legend_handles_labels()
     figure.legend(
         handles, labels, loc="outside lower center", ncols=len(shown), frameon=False
@@ -219,9 +260,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Summarize the simulated baseline.")
     parser.add_argument("folder", type=Path)
     folder = parser.parse_args().folder
-    groups = load(folder)
-    print(table(groups))
-    draw(groups, folder / "chart.png")
+    groups, about = load(folder)
+    print(table(groups, about))
+    draw(groups, about, folder / "chart.png")
 
 
 if __name__ == "__main__":
